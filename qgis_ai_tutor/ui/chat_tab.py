@@ -1,0 +1,624 @@
+# -*- coding: utf-8 -*-
+"""Single independent chat tab widget (Teaching / Q&A / Cartography)."""
+
+import html
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from qgis.PyQt.QtCore import QBuffer, QIODevice, Qt, pyqtSignal
+from qgis.PyQt.QtGui import QImage, QKeyEvent, QPixmap
+from qgis.PyQt.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.config import PluginSettings
+from ..core.context_collector import collect_qgis_context
+from ..core.kb_search import KBChunk, KnowledgeBaseSearcher
+from ..core.llm_client import (
+    LLMStreamWorker,
+    encode_bytes_to_data_url,
+)
+from .markdown_renderer import markdown_to_html
+
+
+@dataclass
+class AttachedImage:
+    """In-memory attached image ready to send as base64 data URL."""
+
+    name: str
+    data_url: str
+    pixmap: QPixmap
+
+
+@dataclass
+class ChatEntry:
+    """Single message stored in a tab's conversation transcript."""
+
+    role: str  # "user" | "assistant" | "system_notice"
+    text: str
+    image_names: List[str] = field(default_factory=list)
+    kb_chunks: List[KBChunk] = field(default_factory=list)
+    rewritten_query: str = ""
+    reasoning: str = ""
+    status_text: str = ""
+
+
+class ChatInputEdit(QPlainTextEdit):
+    """Multiline input box supporting Enter-to-send and Ctrl+V image paste."""
+
+    send_requested = pyqtSignal()
+    image_pasted = pyqtSignal(QImage)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if event.modifiers() & Qt.ShiftModifier:
+                super().keyPressEvent(event)
+            else:
+                event.accept()
+                self.send_requested.emit()
+            return
+        super().keyPressEvent(event)
+
+    def insertFromMimeData(self, source) -> None:
+        if source is not None and source.hasImage():
+            img = source.imageData()
+            if isinstance(img, QImage) and not img.isNull():
+                self.image_pasted.emit(img)
+                return
+        super().insertFromMimeData(source)
+
+
+def _qimage_to_compressed_data_url(image: QImage, max_side: int = 1600) -> str:
+    """Resize large screenshots and encode as PNG/JPEG data URL."""
+    if image.width() > max_side or image.height() > max_side:
+        image = image.scaled(
+            max_side, max_side, Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    # JPEG is much smaller for photos/screenshots while preserving sharp text at q=85
+    if image.save(buf, "JPEG", 85):
+        raw = bytes(buf.data())
+        return encode_bytes_to_data_url(raw, "image/jpeg")
+    buf.close()
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    image.save(buf, "PNG")
+    return encode_bytes_to_data_url(bytes(buf.data()), "image/png")
+
+
+class ChatTab(QWidget):
+    """Independent conversation tab bound to one mode and its prompt file."""
+
+    open_settings_requested = pyqtSignal()
+
+    def __init__(
+        self,
+        mode: str,
+        title: str,
+        welcome_text: str,
+        placeholder_text: str,
+        prompt_path: Path,
+        searcher: KnowledgeBaseSearcher,
+        get_settings: Callable[[], PluginSettings],
+        is_context_enabled: Callable[[], bool],
+        iface=None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.mode = mode
+        self.title = title
+        self.welcome_text = welcome_text
+        self.prompt_path = prompt_path
+        self.searcher = searcher
+        self.get_settings = get_settings
+        self.is_context_enabled = is_context_enabled
+        self.iface = iface
+
+        self._entries: List[ChatEntry] = []
+        self._attachments: List[AttachedImage] = []
+        self._worker: Optional[LLMStreamWorker] = None
+        self._streaming_entry: Optional[ChatEntry] = None
+        self._paste_counter = 0
+
+        self._build_ui(placeholder_text)
+        self._render_transcript()
+
+    def _build_ui(self, placeholder_text: str) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
+
+        # --- Chat Transcript Area ---
+        self.transcript = QTextBrowser()
+        self.transcript.setOpenExternalLinks(True)
+        self.transcript.setStyleSheet(
+            "QTextBrowser {"
+            "  background-color: #ffffff;"
+            "  border: 1px solid #d0d7de;"
+            "  border-radius: 6px;"
+            "  padding: 6px;"
+            "  font-family: 'Microsoft YaHei UI', 'Segoe UI', sans-serif;"
+            "  font-size: 14px;"
+            "}"
+        )
+        layout.addWidget(self.transcript, 1)
+
+        # --- Attachment Preview Strip (hidden when empty) ---
+        self.attach_container = QFrame()
+        self.attach_container.setStyleSheet(
+            "QFrame { background-color: #f6f8fa; border: 1px solid #d8dee4; border-radius: 4px; }"
+        )
+        self.attach_layout = QHBoxLayout(self.attach_container)
+        self.attach_layout.setContentsMargins(6, 4, 6, 4)
+        self.attach_layout.setSpacing(6)
+        self.attach_container.setVisible(False)
+        layout.addWidget(self.attach_container)
+
+        # --- Input Box ---
+        self.input_edit = ChatInputEdit()
+        self.input_edit.setPlaceholderText(placeholder_text)
+        self.input_edit.setMaximumHeight(92)
+        self.input_edit.setMinimumHeight(56)
+        self.input_edit.setStyleSheet(
+            "QPlainTextEdit {"
+            "  border: 1px solid #c8d1da;"
+            "  border-radius: 6px;"
+            "  padding: 5px;"
+            "  font-family: 'Microsoft YaHei UI', 'Segoe UI', sans-serif;"
+            "  font-size: 14px;"
+            "}"
+            "QPlainTextEdit:focus { border: 1px solid #1a73e8; }"
+        )
+        self.input_edit.send_requested.connect(self._on_send_or_stop)
+        self.input_edit.image_pasted.connect(self._on_image_pasted)
+        layout.addWidget(self.input_edit)
+
+        # --- Bottom Action Bar ---
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+
+        self.add_img_btn = QPushButton("📎 图片")
+        self.add_img_btn.setToolTip("上传参考地图或报错截图（也支持直接在输入框按 Ctrl+V 粘贴截图）")
+        self.add_img_btn.clicked.connect(self._on_pick_image)
+        btn_row.addWidget(self.add_img_btn)
+
+        self.clear_btn = QPushButton("清空对话")
+        self.clear_btn.setToolTip("清空当前标签页的聊天记录（不影响其他标签页）")
+        self.clear_btn.clicked.connect(self._on_clear_chat)
+        btn_row.addWidget(self.clear_btn)
+
+        btn_row.addStretch(1)
+
+        self.send_btn = QPushButton("发送")
+        self.send_btn.setMinimumWidth(78)
+        self.send_btn.setStyleSheet(
+            "QPushButton {"
+            "  background-color: #1a73e8; color: white; font-weight: bold;"
+            "  border: none; border-radius: 5px; padding: 5px 14px;"
+            "}"
+            "QPushButton:hover { background-color: #1558b0; }"
+        )
+        self.send_btn.clicked.connect(self._on_send_or_stop)
+        btn_row.addWidget(self.send_btn)
+
+        layout.addLayout(btn_row)
+
+    # ------------------------------------------------------------------
+    # Prompt loading
+    # ------------------------------------------------------------------
+    def _load_system_prompt(self) -> str:
+        if self.prompt_path.is_file():
+            try:
+                text = self.prompt_path.read_text(encoding="utf-8").strip()
+                if text:
+                    return text
+            except Exception:
+                pass
+        return "你是一位专业的 QGIS 中文教学与制图助手，请清晰分步回答用户问题。"
+
+    # ------------------------------------------------------------------
+    # Image Attachments
+    # ------------------------------------------------------------------
+    def _on_pick_image(self) -> None:
+        if len(self._attachments) >= 3:
+            QMessageBox.information(self, "提示", "单条消息最多附带 3 张图片。")
+            return
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "选择参考地图或报错截图",
+            "",
+            "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        for path_str in files:
+            if len(self._attachments) >= 3:
+                break
+            img = QImage(path_str)
+            if img.isNull():
+                continue
+            self._add_qimage_attachment(img, Path(path_str).name)
+
+    def _on_image_pasted(self, image: QImage) -> None:
+        if len(self._attachments) >= 3:
+            QMessageBox.information(self, "提示", "单条消息最多附带 3 张图片。")
+            return
+        self._paste_counter += 1
+        self._add_qimage_attachment(image, f"粘贴截图_{self._paste_counter}.jpg")
+
+    def _add_qimage_attachment(self, image: QImage, name: str) -> None:
+        data_url = _qimage_to_compressed_data_url(image)
+        thumb = QPixmap.fromImage(
+            image.scaled(42, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        )
+        self._attachments.append(AttachedImage(name=name, data_url=data_url, pixmap=thumb))
+        self._refresh_attachment_strip()
+
+    def _remove_attachment(self, index: int) -> None:
+        if 0 <= index < len(self._attachments):
+            self._attachments.pop(index)
+            self._refresh_attachment_strip()
+
+    def _clear_attachments(self) -> None:
+        self._attachments.clear()
+        self._refresh_attachment_strip()
+
+    def _refresh_attachment_strip(self) -> None:
+        while self.attach_layout.count():
+            item = self.attach_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        if not self._attachments:
+            self.attach_container.setVisible(False)
+            return
+
+        for idx, att in enumerate(self._attachments):
+            chip = QFrame()
+            chip.setStyleSheet(
+                "QFrame { background:#ffffff; border:1px solid #d0d7de; border-radius:4px; }"
+            )
+            chip_l = QHBoxLayout(chip)
+            chip_l.setContentsMargins(4, 2, 4, 2)
+            chip_l.setSpacing(4)
+
+            thumb_lbl = QLabel()
+            thumb_lbl.setPixmap(att.pixmap)
+            chip_l.addWidget(thumb_lbl)
+
+            name_lbl = QLabel(att.name if len(att.name) <= 14 else att.name[:11] + "...")
+            name_lbl.setStyleSheet("border:none;font-size:12px;color:#24292f;")
+            chip_l.addWidget(name_lbl)
+
+            rm_btn = QPushButton("×")
+            rm_btn.setFixedSize(18, 18)
+            rm_btn.setStyleSheet(
+                "QPushButton { border:none; color:#cf222e; font-weight:bold; }"
+                "QPushButton:hover { background:#ffebe9; border-radius:9px; }"
+            )
+            rm_btn.clicked.connect(lambda _checked=False, i=idx: self._remove_attachment(i))
+            chip_l.addWidget(rm_btn)
+
+            self.attach_layout.addWidget(chip)
+
+        self.attach_layout.addStretch(1)
+        self.attach_container.setVisible(True)
+
+    # ------------------------------------------------------------------
+    # Send / Stop Flow
+    # ------------------------------------------------------------------
+    def _is_busy(self) -> bool:
+        return self._worker is not None and self._worker.isRunning()
+
+    def _set_busy(self, busy: bool) -> None:
+        self.add_img_btn.setEnabled(not busy)
+        self.clear_btn.setEnabled(not busy)
+        if busy:
+            self.send_btn.setText("停止")
+            self.send_btn.setStyleSheet(
+                "QPushButton {"
+                "  background-color: #cf222e; color: white; font-weight: bold;"
+                "  border: none; border-radius: 5px; padding: 5px 14px;"
+                "}"
+                "QPushButton:hover { background-color: #a40e26; }"
+            )
+        else:
+            self.send_btn.setText("发送")
+            self.send_btn.setStyleSheet(
+                "QPushButton {"
+                "  background-color: #1a73e8; color: white; font-weight: bold;"
+                "  border: none; border-radius: 5px; padding: 5px 14px;"
+                "}"
+                "QPushButton:hover { background-color: #1558b0; }"
+            )
+
+    def _on_send_or_stop(self) -> None:
+        if self._is_busy():
+            if self._worker is not None:
+                self._worker.request_stop()
+            return
+
+        user_text = self.input_edit.toPlainText().strip()
+        if not user_text and not self._attachments:
+            return
+
+        settings = self.get_settings()
+        if not settings.is_configured():
+            reply = QMessageBox.question(
+                self,
+                "尚未配置 API Key",
+                "请先配置大模型 API Key 后再提问。是否现在打开设置？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if reply == QMessageBox.Yes:
+                self.open_settings_requested.emit()
+            return
+
+        # Friendly vision capability guard
+        attachments_to_send = list(self._attachments)
+        if attachments_to_send and not settings.supports_vision():
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("当前模型可能不支持图片")
+            box.setText(
+                f"你当前配置的模型是 <b>{html.escape(settings.model)}</b>，它通常是纯文本模型。\n"
+                "如果直接发送图片，API 可能会报错。"
+            )
+            box.setInformativeText("请选择处理方式：")
+            btn_switch = box.addButton("打开设置切换视觉模型", QMessageBox.ActionRole)
+            btn_strip = box.addButton("移除图片仅发文字", QMessageBox.AcceptRole)
+            btn_force = box.addButton("仍然尝试发送", QMessageBox.DestructiveRole)
+            box.addButton("取消", QMessageBox.RejectRole)
+            box.exec_()
+
+            clicked = box.clickedButton()
+            if clicked == btn_switch:
+                self.open_settings_requested.emit()
+                return
+            elif clicked == btn_strip:
+                attachments_to_send = []
+                self._clear_attachments()
+                if not user_text:
+                    return
+            elif clicked == btn_force:
+                pass
+            else:
+                return
+
+        if not user_text and attachments_to_send:
+            user_text = "请帮我分析这张图片，并结合 QGIS 给出具体操作指导。"
+
+        # 1. Collect read-only QGIS project context on UI thread (fast & thread-safe)
+        qgis_context = ""
+        if self.is_context_enabled():
+            qgis_context = collect_qgis_context(self.iface)
+
+        # 2. Snapshot recent text history before appending current turn
+        history_messages: List[Dict[str, str]] = []
+        for entry in self._entries:
+            if entry.role in ("user", "assistant") and entry.text.strip():
+                history_messages.append({"role": entry.role, "content": entry.text})
+
+        system_prompt = self._load_system_prompt()
+
+        # 3. Append user message & placeholder assistant entry to transcript
+        self._entries.append(
+            ChatEntry(
+                role="user",
+                text=user_text,
+                image_names=[a.name for a in attachments_to_send],
+            )
+        )
+        self._streaming_entry = ChatEntry(
+            role="assistant",
+            text="",
+            status_text="正在分析问题并连接模型...",
+        )
+        self._entries.append(self._streaming_entry)
+
+        self.input_edit.clear()
+        self._clear_attachments()
+        self._render_transcript(scroll_bottom=True)
+
+        # 4. Launch async worker (runs optional LLM query rewrite + KB search + streaming answer)
+        self._set_busy(True)
+        self._worker = LLMStreamWorker(
+            settings=settings,
+            system_prompt=system_prompt,
+            user_text=user_text,
+            image_data_urls=[a.data_url for a in attachments_to_send],
+            history_messages=history_messages,
+            qgis_context=qgis_context,
+            searcher=self.searcher,
+            mode=self.mode,
+            parent=self,
+        )
+        self._worker.status_changed.connect(self._on_status_changed)
+        self._worker.kb_ready.connect(self._on_kb_ready)
+        self._worker.chunk_received.connect(self._on_chunk_received)
+        self._worker.reasoning_received.connect(self._on_reasoning_received)
+        self._worker.finished_ok.connect(self._on_stream_finished)
+        self._worker.error_occurred.connect(self._on_stream_error)
+        self._worker.start()
+
+    def _on_status_changed(self, status_text: str) -> None:
+        if self._streaming_entry is None:
+            return
+        self._streaming_entry.status_text = status_text
+        self._render_transcript(scroll_bottom=True)
+
+    def _on_kb_ready(self, kb_chunks: List[KBChunk], rewritten_query: str) -> None:
+        if self._streaming_entry is None:
+            return
+        self._streaming_entry.kb_chunks = kb_chunks
+        self._streaming_entry.rewritten_query = rewritten_query
+        self._render_transcript(scroll_bottom=True)
+
+    def _on_chunk_received(self, token: str) -> None:
+        if self._streaming_entry is None:
+            return
+        self._streaming_entry.text += token
+        self._render_transcript(scroll_bottom=True)
+
+    def _on_reasoning_received(self, token: str) -> None:
+        if self._streaming_entry is None:
+            return
+        self._streaming_entry.reasoning += token
+        self._render_transcript(scroll_bottom=True)
+
+    def _on_stream_finished(self, full_text: str) -> None:
+        if self._streaming_entry is not None:
+            self._streaming_entry.status_text = ""
+            if full_text and not self._streaming_entry.text:
+                self._streaming_entry.text = full_text
+            elif not self._streaming_entry.text.strip():
+                self._streaming_entry.text = "（已停止生成或模型返回空内容）"
+        self._streaming_entry = None
+        self._set_busy(False)
+        self._render_transcript(scroll_bottom=True)
+
+    def _on_stream_error(self, err_msg: str) -> None:
+        if self._streaming_entry is not None:
+            self._streaming_entry.status_text = ""
+            if self._streaming_entry.text.strip():
+                self._streaming_entry.text += f"\n\n> ⚠️ **中断错误**：{err_msg}"
+            else:
+                self._streaming_entry.role = "system_notice"
+                self._streaming_entry.text = f"⚠️ {err_msg}"
+        self._streaming_entry = None
+        self._set_busy(False)
+        self._render_transcript(scroll_bottom=True)
+
+    def _on_clear_chat(self) -> None:
+        if self._is_busy():
+            return
+        self._entries.clear()
+        self._clear_attachments()
+        self._render_transcript()
+
+    def stop_worker(self) -> None:
+        """Safely stop background thread when plugin unloads."""
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.request_stop()
+            self._worker.wait(1500)
+
+    # ------------------------------------------------------------------
+    # Rendering
+    # ------------------------------------------------------------------
+    def _render_transcript(self, scroll_bottom: bool = False) -> None:
+        sb = self.transcript.verticalScrollBar()
+        was_at_bottom = sb.value() >= sb.maximum() - 24
+
+        blocks: List[str] = [
+            "<html><body style='margin:0;padding:2px;color:#24292f;'>"
+        ]
+
+        # Welcome card when empty
+        if not self._entries:
+            blocks.append(
+                "<div style='background:#f0f6ff;border:1px solid #cce0ff;"
+                "border-radius:8px;padding:10px 12px;margin:4px 0;line-height:1.6;'>"
+                f"<div style='font-weight:bold;color:#1a73e8;margin-bottom:4px;'>{html.escape(self.title)}</div>"
+                f"<div style='color:#334155;'>{markdown_to_html(self.welcome_text)}</div>"
+                "</div>"
+            )
+
+        for entry in self._entries:
+            if entry.role == "user":
+                img_note = ""
+                if entry.image_names:
+                    names = "、".join(html.escape(n) for n in entry.image_names)
+                    img_note = (
+                        f"<div style='font-size:12px;color:#0969da;margin-bottom:4px;'>"
+                        f"🖼️ 已附带图片：{names}</div>"
+                    )
+                escaped = html.escape(entry.text).replace("\n", "<br/>")
+                blocks.append(
+                    "<div style='background:#e8f0fe;border:1px solid #d2e3fc;"
+                    "border-radius:8px;padding:8px 10px;margin:8px 0 6px 18px;'>"
+                    "<div style='font-size:12px;font-weight:bold;color:#174ea6;margin-bottom:3px;'>你</div>"
+                    f"{img_note}"
+                    f"<div style='line-height:1.5;'>{escaped}</div>"
+                    "</div>"
+                )
+            elif entry.role == "system_notice":
+                escaped = html.escape(entry.text).replace("\n", "<br/>")
+                blocks.append(
+                    "<div style='background:#ffebe9;border:1px solid #ff8182;"
+                    "border-radius:6px;padding:8px 10px;margin:6px 0;color:#82071e;'>"
+                    f"{escaped}</div>"
+                )
+            else:
+                # Assistant bubble
+                kb_html = ""
+                if entry.kb_chunks or entry.rewritten_query:
+                    meta_lines = []
+                    if entry.rewritten_query:
+                        if entry.rewritten_query == "模型判断无需检索知识库":
+                            meta_lines.append(f"🔍 检索决策：{html.escape(entry.rewritten_query)}")
+                        elif entry.rewritten_query.startswith("自主检索："):
+                            meta_lines.append(f"🔍 {html.escape(entry.rewritten_query)}")
+                        else:
+                            meta_lines.append(f"🔍 检索词：{html.escape(entry.rewritten_query)}")
+                    if entry.kb_chunks:
+                        ref_items = []
+                        for c in entry.kb_chunks[:5]:
+                            ref_items.append(f"[{c.source_label}] {html.escape(c.section_path)}")
+                        more = f" 等 {len(entry.kb_chunks)} 条" if len(entry.kb_chunks) > 5 else ""
+                        meta_lines.append(f"📚 参考知识库：{' ｜ '.join(ref_items)}{more}")
+                    kb_html = (
+                        "<div style='font-size:12px;color:#57606a;background:#f6f8fa;"
+                        "border-radius:4px;padding:4px 6px;margin-bottom:6px;line-height:1.45;'>"
+                        + "<br/>".join(meta_lines)
+                        + "</div>"
+                    )
+
+                reasoning_html = ""
+                if entry.reasoning.strip():
+                    r_preview = html.escape(entry.reasoning.strip()).replace("\n", "<br/>")
+                    reasoning_html = (
+                        "<div style='font-size:12px;color:#6e7781;border-left:2px solid #d0d7de;"
+                        "padding-left:6px;margin-bottom:6px;'>"
+                        f"<b>思考过程：</b><br/>{r_preview}</div>"
+                    )
+
+                if entry.text.strip():
+                    body_html = markdown_to_html(entry.text)
+                else:
+                    stage = html.escape(entry.status_text or "正在思考与检索知识库...")
+                    body_html = (
+                        "<div style='color:#57606a;line-height:1.55;'>"
+                        f"⏳ {stage}<br/>"
+                        "<span style='font-size:12px;color:#8b949e;'>"
+                        "面对复杂任务时可能等待时间较长，请耐心等待</span>"
+                        "</div>"
+                    )
+
+                blocks.append(
+                    "<div style='background:#ffffff;border:1px solid #e1e4e8;"
+                    "border-radius:8px;padding:8px 10px;margin:6px 12px 10px 0;'>"
+                    "<div style='font-size:12px;font-weight:bold;color:#1a7f37;margin-bottom:4px;'>"
+                    "QGIS AI 助教</div>"
+                    f"{kb_html}{reasoning_html}"
+                    f"<div>{body_html}</div>"
+                    "</div>"
+                )
+
+        blocks.append("</body></html>")
+        self.transcript.setHtml("".join(blocks))
+
+        if scroll_bottom or was_at_bottom:
+            sb.setValue(sb.maximum())

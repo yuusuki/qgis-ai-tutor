@@ -1,0 +1,22 @@
+[general]
+name=QGIS AI 教学助手
+qgisMinimumVersion=3.28
+qgisMaximumVersion=3.99
+description=面向零基础 GIS 学生的本地轻量 AI 教学、问答与制图方案规划插件，内置 QGIS 中文知识库。
+version=0.1.0
+author=yuusuki
+email=your-email@example.com
+
+about=QGIS AI 教学助手是一款零外部重型依赖的本地轻量 QGIS 插件。支持接入用户自己的 OpenAI 兼容大模型 API Key（如 DeepSeek、硅基流动、通义千问、智谱、OpenAI、Ollama 等），提供“独立问答 / 制图方案”两个独立标签页，自动读取当前 QGIS 工程只读上下文（图层、坐标系、字段），并内置基于 SQLite FTS5 的 QGIS 中文知识库检索（语料源自 GitHub: yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese，CC BY-SA 4.0）。
+
+tracker=https://github.com/yuusuki/qgis-ai-tutor/issues
+repository=https://github.com/yuusuki/qgis-ai-tutor
+homepage=https://github.com/yuusuki/qgis-ai-tutor
+
+tags=ai,llm,rag,chinese,teaching,tutorial,assistant,cartography
+category=Plugins
+icon=icon.png
+experimental=True
+deprecated=False
+supportsQt6=True
+license=GPL-2.0-or-later
