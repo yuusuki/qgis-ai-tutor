@@ -1,22 +1,23 @@
 # -*- coding: utf-8 -*-
-"""Read-only QGIS project context collector.
+"""QGIS 工程上下文只读采集器。
 
-Inspects current QGIS version, locale, project CRS, active layer, and loaded layers
-(geometry type, CRS, fields, feature count, raster bands) without modifying any state.
+在用户提问时，自动读取当前 QGIS 版本、工程坐标系、选中图层和所有已加载图层的名称/类型/字段，
+整理成一段简洁文本附带给大模型，让它能结合学生手头的真实数据给出操作步骤（纯只读，不修改工程）。
 """
 
-from typing import List, Optional
+from typing import List, Optional  # Python 标准库：类型标注
 
 try:
+    # qgis.core 是 QGIS 暴露给 Python 的核心接口，用来读取工程、图层、坐标系和几何类型信息
     from qgis.core import (
-        Qgis,
-        QgsMapLayerType,
-        QgsProject,
-        QgsRasterLayer,
-        QgsVectorLayer,
-        QgsWkbTypes,
+        Qgis,            # 获取当前 QGIS 软件版本号
+        QgsMapLayerType, # 区分图层大类（矢量、栅格、点云、网格等）
+        QgsProject,      # 代表当前打开的 QGIS 工程文件
+        QgsRasterLayer,  # 栅格图层类型（如 DEM、遥感影像）
+        QgsVectorLayer,  # 矢量图层类型（如点、线、面 shp/gpkg）
+        QgsWkbTypes,     # 把底层几何枚举转成可读文字（如 Point / MultiPolygon）
     )
-    from qgis.PyQt.QtCore import QSettings
+    from qgis.PyQt.QtCore import QSettings  # 用来读取当前 QGIS 的界面语言设置
 
     HAS_QGIS = True
 except ImportError:
@@ -24,6 +25,7 @@ except ImportError:
 
 
 def _format_crs(crs) -> str:
+    """把 QGIS 坐标系对象整理成易读文本，例如 'EPSG:4326 (WGS 84, 地理坐标系(度))'。"""
     if crs is None or not crs.isValid():
         return "未定义/无效 CRS"
     authid = crs.authid()
@@ -39,7 +41,7 @@ def collect_qgis_context(
     max_layers: int = 20,
     max_fields_per_layer: int = 18,
 ) -> str:
-    """Return a concise, read-only summary of the active QGIS session and project."""
+    """采集当前 QGIS 工程的只读摘要文本；图层或字段过多时自动截断，防止浪费大模型 Token。"""
     if not HAS_QGIS:
         return "（当前未运行在 QGIS 环境中，无法读取工程上下文）"
 

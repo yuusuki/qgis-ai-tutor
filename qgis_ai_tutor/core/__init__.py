@@ -1,2 +1,2 @@
 # -*- coding: utf-8 -*-
-"""Core logic package for QGIS AI Tutor."""
+"""核心业务逻辑包（core）：存放与界面无关的配置、知识库检索、工程信息采集与大模型通信代码。"""

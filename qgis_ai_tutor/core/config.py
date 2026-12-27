@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Configuration, provider presets, and QSettings persistence for QGIS AI Tutor."""
+"""配置管理模块：定义常见大模型服务商预设，并负责把用户的 API Key 和参数保存到本机 QGIS 设置中。"""
 
-from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from dataclasses import dataclass  # Python 标准库：用来快速定义“数据容器类”，省去手写 __init__
+from typing import Dict, List, Tuple  # Python 标准库：类型标注，提示变量是字典、列表还是元组
 
 try:
+    # QSettings 是 Qt/QGIS 提供的本机持久化配置工具（Windows 上存在注册表/用户配置目录里）
     from qgis.PyQt.QtCore import QSettings
 except ImportError:
+    # 如果在脱离 QGIS 的纯 Python 环境里跑单元测试，允许 QSettings 为空
     QSettings = None
 
 
 @dataclass(frozen=True)
 class ProviderPreset:
-    """Pre-configured OpenAI-compatible API provider."""
+    """单个大模型服务商的预设模板（包含默认接口地址、推荐模型和是否支持识图的特征词）。"""
 
     key: str
     label: str
@@ -24,6 +26,7 @@ class ProviderPreset:
     hint: str = ""
 
 
+# 内置常用大模型服务商列表，学生在设置界面下拉选择后会自动填充 Base URL 和推荐模型
 PROVIDER_PRESETS: List[ProviderPreset] = [
     ProviderPreset(
         key="deepseek",
@@ -129,7 +132,7 @@ SETTINGS_PREFIX = "QgisAiTutor"
 
 @dataclass
 class PluginSettings:
-    """User-configurable plugin settings."""
+    """保存用户当前生效的插件配置项（服务商、接口地址、API Key、模型名与检索开关）。"""
 
     provider: str = "deepseek"
     base_url: str = "https://api.deepseek.com/v1"
@@ -142,13 +145,14 @@ class PluginSettings:
     timeout_sec: int = 240
 
     def is_configured(self) -> bool:
+        """检查用户是否已经填好了必需的接口地址、模型名和 API Key（本地 Ollama 可免 Key）。"""
         preset = PRESET_BY_KEY.get(self.provider)
         key_optional = preset.api_key_optional if preset else False
         has_key = bool(self.api_key.strip()) or key_optional
         return bool(self.base_url.strip()) and bool(self.model.strip()) and has_key
 
     def supports_vision(self) -> bool:
-        """Heuristic check for whether the selected provider/model supports image inputs."""
+        """根据模型名称做启发式判断：当前模型大概率是否支持发图（用于在发图前做友好提醒）。"""
         model_lower = (self.model or "").strip().lower()
         if not model_lower:
             return False
@@ -180,7 +184,7 @@ def _to_bool(val, default: bool) -> bool:
 
 
 def load_settings() -> PluginSettings:
-    """Load settings from QGIS QSettings."""
+    """从本机 QGIS 配置（QSettings）中读取用户上次保存的设置；首次使用时返回默认值。"""
     if QSettings is None:
         return PluginSettings()
     qs = QSettings()
@@ -202,7 +206,7 @@ def load_settings() -> PluginSettings:
 
 
 def save_settings(settings: PluginSettings) -> None:
-    """Persist settings into QGIS QSettings."""
+    """把用户修改后的配置持久化写入本机 QGIS 配置（QSettings），重启 QGIS 后依然保留。"""
     if QSettings is None:
         return
     qs = QSettings()

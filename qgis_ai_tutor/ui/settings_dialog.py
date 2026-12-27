@@ -1,23 +1,25 @@
 # -*- coding: utf-8 -*-
-"""API and plugin settings dialog for QGIS AI Tutor."""
+"""插件设置弹窗界面：让用户选择服务商预设、填写 API Key、配置检索开关并一键测试连接。"""
 
+# qgis.PyQt.QtCore 提供信号槽、后台线程、坐标点与对齐常量
 from qgis.PyQt.QtCore import QPoint, Qt, QThread, pyqtSignal
+# qgis.PyQt.QtWidgets 提供弹窗、输入框、下拉框、勾选框、按钮、表单布局和悬停提示气泡
 from qgis.PyQt.QtWidgets import (
-    QCheckBox,
-    QComboBox,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QSpinBox,
-    QToolButton,
-    QToolTip,
-    QVBoxLayout,
-    QWidget,
+    QCheckBox,        # 勾选框（如是否启用知识库）
+    QComboBox,        # 下拉选择框（服务商预设、模型列表）
+    QDialog,          # 独立弹出窗口基类
+    QDialogButtonBox, # 底部“保存/取消”标准按钮组
+    QFormLayout,      # “标签: 控件”两列对齐的表单布局
+    QGroupBox,        # 带标题的分组方框
+    QHBoxLayout,      # 水平排列布局
+    QLabel,           # 纯文字提示标签
+    QLineEdit,        # 单行文本输入框（地址、API Key）
+    QPushButton,      # 普通可点击按钮
+    QSpinBox,         # 数字微调框（检索片段数）
+    QToolButton,      # 小型图标/文字按钮（用来做圆形“!”提示按钮）
+    QToolTip,         # 点击“!”时手动弹出悬停说明气泡
+    QVBoxLayout,      # 垂直排列布局
+    QWidget,          # 通用空白容器控件
 )
 
 from ..core.config import (
@@ -31,7 +33,7 @@ from ..core.llm_client import test_api_connection
 
 
 def create_info_badge(tooltip_html: str, parent=None) -> QToolButton:
-    """Create a neat circular '!' button that shows a rich tooltip on hover or click."""
+    """创建一个淡蓝色圆形“!”小按钮：鼠标悬停或直接点击时浮现参数解释弹窗。"""
     btn = QToolButton(parent)
     btn.setText("!")
     btn.setFixedSize(18, 18)
@@ -77,7 +79,7 @@ def _with_info(widget: QWidget, tooltip_html: str, stretch_widget: bool = True) 
 
 
 class _ConnectionTestWorker(QThread):
-    """Run API connection test off the UI thread."""
+    """后台测试连接线程：防止点击“测试连接”等待网络响应时把设置窗口卡死。"""
 
     done = pyqtSignal(bool, str)
 
@@ -91,7 +93,7 @@ class _ConnectionTestWorker(QThread):
 
 
 class SettingsDialog(QDialog):
-    """Modal dialog for configuring LLM API providers, key, model, and RAG options."""
+    """设置弹窗主类：展示并读写大模型 API 与本地知识库检索参数。"""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)

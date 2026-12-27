@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Zero-dependency Markdown-to-HTML converter tailored for Qt QTextBrowser."""
+"""零依赖 Markdown 转 HTML 渲染器。
 
-import html
-import re
+Qt 的聊天显示框（QTextBrowser）原生识别 HTML，这里用纯 Python 正则把大模型输出的
+Markdown（标题、加粗、列表、代码块、表格、引用）转成带样式的 HTML 展示出来。
+"""
+
+import html  # Python 标准库：把 < > & 等特殊符号转义，防止正文内容破坏 HTML 结构
+import re    # Python 标准库：正则表达式，用来匹配各类 Markdown 语法标记
 from typing import List
 
 
 def _format_inline(text: str) -> str:
-    """Format inline Markdown elements (code, bold, italic, links) on escaped HTML."""
+    """处理单行内的局部格式：行内代码 `code`、超链接 [字](url)、加粗 **字** 和斜体 *字*。"""
     # Protect inline code first
     code_spans: List[str] = []
 
@@ -42,7 +46,7 @@ def _format_inline(text: str) -> str:
 
 
 def markdown_to_html(md_text: str) -> str:
-    """Convert common Markdown constructs into clean HTML for QTextBrowser."""
+    """逐行扫描整段 Markdown 文本，转换成适合在聊天气泡里渲染的 HTML（兼容流式未闭合代码块）。"""
     if not md_text:
         return ""
 

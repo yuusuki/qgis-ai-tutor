@@ -1,24 +1,31 @@
 # -*- coding: utf-8 -*-
-"""Single independent chat tab widget (Teaching / Q&A / Cartography)."""
+"""单个独立聊天标签页界面（独立问答 / 制图方案各自实例化一个 ChatTab，聊天记录互不干扰）。
 
-import html
-from dataclasses import dataclass, field
+负责：展示聊天气泡、接收用户输入与 Ctrl+V 截图粘贴、上传图片缩略图预览、纯文本模型发图提醒、
+实时读取磁盘上的提示词文件、启动后台线程发请求并流式刷新界面。
+"""
+
+import html  # Python 标准库：转义特殊符号，防止用户提问里的 < > 破坏气泡 HTML
+from dataclasses import dataclass, field  # Python 标准库：定义图片附件和单条聊天记录的数据结构
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+# qgis.PyQt.QtCore：内存缓冲区（把图片转成字节流）、信号与对齐常量
 from qgis.PyQt.QtCore import QBuffer, QIODevice, Qt, pyqtSignal
+# qgis.PyQt.QtGui：处理图片对象（QImage/QPixmap）和键盘按键事件（拦截回车发送）
 from qgis.PyQt.QtGui import QImage, QKeyEvent, QPixmap
+# qgis.PyQt.QtWidgets：文件选择弹窗、消息提示框、多行输入框、富文本浏览框和布局控件
 from qgis.PyQt.QtWidgets import (
     QApplication,
-    QFileDialog,
-    QFrame,
+    QFileDialog,    # 选择本地图片的文件弹窗
+    QFrame,         # 带边框的附件缩略图条容器
     QHBoxLayout,
     QLabel,
-    QMessageBox,
-    QPlainTextEdit,
+    QMessageBox,    # 警告/确认弹窗（未填 Key、纯文本模型发图提醒）
+    QPlainTextEdit, # 底部多行文本输入框
     QPushButton,
     QSizePolicy,
-    QTextBrowser,
+    QTextBrowser,   # 上方聊天记录显示区（支持渲染 HTML 和点击链接）
     QVBoxLayout,
     QWidget,
 )
@@ -35,7 +42,7 @@ from .markdown_renderer import markdown_to_html
 
 @dataclass
 class AttachedImage:
-    """In-memory attached image ready to send as base64 data URL."""
+    """暂存在内存中的待发送图片（包含文件名、Base64 数据地址和界面显示用的小缩略图）。"""
 
     name: str
     data_url: str
@@ -56,7 +63,7 @@ class ChatEntry:
 
 
 class ChatInputEdit(QPlainTextEdit):
-    """Multiline input box supporting Enter-to-send and Ctrl+V image paste."""
+    """自定义多行输入框：支持按 Enter 直接发送、Shift+Enter 换行，以及 Ctrl+V 直接粘贴剪贴板截图。"""
 
     send_requested = pyqtSignal()
     image_pasted = pyqtSignal(QImage)
@@ -81,7 +88,7 @@ class ChatInputEdit(QPlainTextEdit):
 
 
 def _qimage_to_compressed_data_url(image: QImage, max_side: int = 1600) -> str:
-    """Resize large screenshots and encode as PNG/JPEG data URL."""
+    """把过大的高分辨率截图等比缩小并压缩成 JPEG 的 Base64 字符串，节省上传流量和 Token。"""
     if image.width() > max_side or image.height() > max_side:
         image = image.scaled(
             max_side, max_side, Qt.KeepAspectRatio, Qt.SmoothTransformation
@@ -100,7 +107,7 @@ def _qimage_to_compressed_data_url(image: QImage, max_side: int = 1600) -> str:
 
 
 class ChatTab(QWidget):
-    """Independent conversation tab bound to one mode and its prompt file."""
+    """单个模式标签页主控件：管理该标签页的独立对话历史、附件栏、发送/停止按钮和消息渲染。"""
 
     open_settings_requested = pyqtSignal()
 
@@ -220,6 +227,7 @@ class ChatTab(QWidget):
     # Prompt loading
     # ------------------------------------------------------------------
     def _load_system_prompt(self) -> str:
+        """每次发送前直接从磁盘读取对应的提示词 .txt 文件，因此修改提示词无需重启 QGIS 即可生效。"""
         if self.prompt_path.is_file():
             try:
                 text = self.prompt_path.read_text(encoding="utf-8").strip()
@@ -345,6 +353,7 @@ class ChatTab(QWidget):
             )
 
     def _on_send_or_stop(self) -> None:
+        """发送/停止按钮主逻辑：检查配置与发图兼容性 -> 采集工程上下文 -> 启动后台流式对话线程。"""
         if self._is_busy():
             if self._worker is not None:
                 self._worker.request_stop()
@@ -519,6 +528,7 @@ class ChatTab(QWidget):
     # Rendering
     # ------------------------------------------------------------------
     def _render_transcript(self, scroll_bottom: bool = False) -> None:
+        """把当前标签页的全部消息列表拼成 HTML 刷新到聊天窗口，并保持自动滚到最底部。"""
         sb = self.transcript.verticalScrollBar()
         was_at_bottom = sb.value() >= sb.maximum() - 24
 

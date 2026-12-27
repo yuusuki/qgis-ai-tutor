@@ -1,25 +1,24 @@
 # -*- coding: utf-8 -*-
-"""Asynchronous streaming OpenAI-compatible LLM client using Python standard library.
+"""异步流式大模型通信模块（兼容 OpenAI 协议，纯 Python 标准库实现）。
 
-Runs in a QThread so the QGIS UI remains completely responsive during generation.
-Retrieval strategies by mode:
-- 'qa' (Route A): Pre-flight LLM router + query rewriter (outputs 'NONE' to skip KB,
-  or 4-8 QGIS terms to search local SQLite FTS5), then streams final answer.
-- 'cartography' (Route B): Native OpenAI Function Calling (`search_qgis_kb` tool) so
-  the LLM autonomously decides whether/what/how many times to search (up to 3 rounds),
-  with automatic seamless fallback to Route A if the model/proxy rejects `tools`.
+所有网络请求都放在 Qt 后台线程（QThread）里运行，避免发请求时把 QGIS 主界面卡死。
+根据标签页模式自动切换两种检索路线：
+- 独立问答（路线 A）：先轻量调用模型判断是否查库并改写关键词 -> 本地查库 -> 流式输出回答。
+- 制图方案（路线 B）：把本地知识库注册成 Function Calling 工具，由模型自主决定查几次、查什么，
+  全程真流式 SSE 输出；若遇到不支持工具调用的模型，自动无感降级回路线 A。
 """
 
-import base64
-import json
-import mimetypes
-import re
-import ssl
-import urllib.error
-import urllib.request
+import base64           # Python 标准库：把图片二进制字节编码成 Base64 字符串，方便通过 JSON 发给多模态模型
+import json             # Python 标准库：把 Python 字典转成 JSON 文本发送，或把接口返回的 JSON 解析回字典
+import mimetypes        # Python 标准库：根据文件后缀猜测图片格式（如 image/png、image/jpeg）
+import re               # Python 标准库：正则表达式，用来清洗模型返回的路由标识（如 NONE）
+import ssl              # Python 标准库：HTTPS 加密连接证书上下文
+import urllib.error     # Python 标准库：捕获网络断连或 HTTP 400/401/500 等报错
+import urllib.request   # Python 标准库：直接发送 HTTP/HTTPS 网络请求（替代第三方 requests/openai 库）
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+# QThread 用于把耗时的网络请求放到后台线程；pyqtSignal 用于把后台收到的文字实时安全地传回界面刷新
 from qgis.PyQt.QtCore import QThread, pyqtSignal
 
 from .config import PluginSettings
@@ -66,7 +65,7 @@ MAX_TOOL_ROUNDS = 3
 
 
 def build_chat_endpoint(base_url: str) -> str:
-    """Normalize an OpenAI-compatible base URL into /chat/completions."""
+    """把用户填的 Base URL 规范拼接成标准的 /chat/completions 对话接口地址。"""
     url = (base_url or "").strip().rstrip("/")
     if not url:
         return ""
@@ -164,14 +163,7 @@ def route_and_rewrite_query(
     recent_history: Optional[List[Dict[str, str]]] = None,
     timeout_sec: int = 30,
 ) -> Tuple[bool, str]:
-    """Route A: LLM decides whether KB search is needed and rewrites query into QGIS terms.
-
-    Returns:
-        (need_search, rewritten_query)
-        - (False, "") when LLM explicitly returns NONE (skip KB lookup)
-        - (True, "<keywords>") when LLM returns rewritten QGIS keywords
-        - (True, "") on network/parse failure (caller falls back to local direct search)
-    """
+    """路线 A 前置路由与改写：用独立极简上下文让模型决定是否查库（返回 NONE 则跳过），或输出标准检索词。"""
     endpoint = build_chat_endpoint(settings.base_url)
     if not endpoint or not settings.model.strip() or not user_text.strip():
         return True, ""
@@ -221,7 +213,7 @@ def route_and_rewrite_query(
 
 
 def test_api_connection(settings: PluginSettings) -> Tuple[bool, str]:
-    """Perform a minimal non-streaming request to verify API endpoint, key, and model."""
+    """设置弹窗“测试连接”按钮调用：发一条最简测试消息验证地址、API Key 和模型名是否可用。"""
     endpoint = build_chat_endpoint(settings.base_url)
     if not endpoint:
         return False, "请先填写有效的 API Base URL。"
@@ -251,7 +243,7 @@ def test_api_connection(settings: PluginSettings) -> Tuple[bool, str]:
 
 
 class LLMStreamWorker(QThread):
-    """Background QThread worker supporting Route A (qa) and Route B (cartography)."""
+    """后台对话工作线程：负责串联“知识库检索 + 流式调用大模型”，并通过信号实时通知界面更新。"""
 
     status_changed = pyqtSignal(str)      # Live progress/waiting stage message
     kb_ready = pyqtSignal(list, str)      # (List[KBChunk], status_or_query_note)
@@ -287,6 +279,7 @@ class LLMStreamWorker(QThread):
         self._stop_requested = True
 
     def _assemble_messages(self, kb_chunks: Optional[List[KBChunk]] = None) -> List[Dict[str, Any]]:
+        """按 OpenAI 协议拼装完整 messages 列表：[system(主提示词+工程上下文+知识库), 全部历史对话, 本轮提问]。"""
         system_parts = [self.system_prompt]
         if self.qgis_context:
             system_parts.append(self.qgis_context)
@@ -378,7 +371,7 @@ class LLMStreamWorker(QThread):
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[str, str, List[Dict[str, Any]]]:
-        """Run one SSE streaming turn, emitting text/reasoning live and assembling any tool_calls."""
+        """执行单轮 SSE 流式请求：边收边推送正文与思考过程，同时自动拼装可能出现的工具调用参数。"""
         payload: Dict[str, Any] = {
             "model": self.settings.model.strip(),
             "messages": messages,

@@ -1,19 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Main dockable side panel containing the three independent mode tabs."""
+"""主停靠侧边栏界面（DockWidget）：整合顶部工程上下文开关、状态条、设置入口和两个独立模式标签页。"""
 
-from pathlib import Path
+from pathlib import Path  # Python 标准库：定位本地知识库和 prompts/ 目录
 
+# qgis.PyQt：Qt 图形界面组件，QDockWidget 是可停靠在 QGIS 左右两侧的面板容器
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
-    QCheckBox,
-    QDialog,
+    QCheckBox,        # “附带当前工程上下文”勾选框
+    QDialog,          # “预览上下文”只读弹窗
     QDialogButtonBox,
-    QDockWidget,
+    QDockWidget,      # QGIS 右侧可停靠主面板
     QHBoxLayout,
-    QLabel,
-    QPlainTextEdit,
-    QPushButton,
-    QTabWidget,
+    QLabel,           # 状态条文字（显示当前模型与知识库条数）
+    QPlainTextEdit,   # 预览弹窗里的只读文本框
+    QPushButton,      # “预览”“⚙ API 设置”按钮
+    QTabWidget,       # 多标签页切换容器（承载“独立问答”和“制图方案”）
     QVBoxLayout,
     QWidget,
 )
@@ -26,7 +27,7 @@ from .settings_dialog import SettingsDialog, create_info_badge
 
 
 class _ContextPreviewDialog(QDialog):
-    """Read-only modal showing the exact QGIS project context sent to the LLM."""
+    """只读预览弹窗：让学生清楚看到勾选“附带当前工程上下文”后具体会发给大模型哪些图层信息。"""
 
     def __init__(self, context_text: str, parent=None) -> None:
         super().__init__(parent)
@@ -52,7 +53,7 @@ class _ContextPreviewDialog(QDialog):
 
 
 class QgisAiTutorDockWidget(QDockWidget):
-    """Main QGIS AI Tutor dock widget with 3 independent chat tabs."""
+    """插件主侧边栏：统筹全局设置、本地知识库检索器实例，以及“独立问答 / 制图方案”两个标签页。"""
 
     def __init__(self, iface, parent=None) -> None:
         super().__init__("QGIS AI 教学助手", parent)

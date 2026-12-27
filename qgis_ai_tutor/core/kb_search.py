@@ -1,25 +1,21 @@
 # -*- coding: utf-8 -*-
-"""Local SQLite FTS5 RAG search engine for QGIS AI Tutor.
+"""本地零依赖知识库检索引擎（基于 SQLite FTS5 全文检索）。
 
-Zero external dependencies: relies only on Python standard library sqlite3.
-Features:
-- Mode-aware dual-corpus weighting (user_manual vs training_manual)
-- Weighted FTS5 BM25 fields (keywords=5.0, title=3.0, body=1.0)
-- Intent-aware demotion of Chapter 13 (Expression Engine) for non-expression queries
-- Minimum relevance score & relative ratio filtering to drop junk backfill
+负责在插件内置的 qgis_kb.db 中毫秒级查出与当前问题最相关的 QGIS 手册和工具箱片段，
+支持：关键词列 5 倍高权重、按模式分配用户手册/培训手册比例、第 13 章表达式降权、低分噪声过滤。
 """
 
-import sqlite3
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+import sqlite3  # Python 标准库：内置轻量级本地数据库引擎，直接读写单文件 .db 数据库
+from dataclasses import dataclass  # Python 标准库：定义存放单条检索结果的数据类
+from pathlib import Path           # Python 标准库：文件路径处理
+from typing import Dict, List, Optional, Tuple  # Python 标准库：类型标注
 
-from .tokenizer import extract_query_terms
+from .tokenizer import extract_query_terms  # 本插件的分词器，把提问切分成检索词
 
 
 @dataclass
 class KBChunk:
-    """Single retrieved knowledge base chunk."""
+    """表示从知识库里查出来的一条手册片段（包含来源、章节路径、正文和相关性得分）。"""
 
     chunk_id: int
     source_type: str  # "user_manual" | "training_manual"
@@ -67,12 +63,13 @@ EXPR_CHAPTER_DEMOTION = 0.42
 
 
 def _has_expression_intent(query: str) -> bool:
+    """判断用户是否在主动询问公式/表达式/字段计算器；如果不是，后面会对第 13 章表达式函数降权。"""
     q = (query or "").lower()
     return any(h in q for h in _EXPRESSION_INTENT_HINTS)
 
 
 class KnowledgeBaseSearcher:
-    """Read-only SQLite FTS5 knowledge base searcher."""
+    """只读本地知识库检索器：打开 qgis_kb.db 并执行加权全文检索。"""
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
         if db_path is None:
@@ -106,7 +103,7 @@ class KnowledgeBaseSearcher:
         top_k: int = 8,
         max_chars_per_chunk: int = 1600,
     ) -> List[KBChunk]:
-        """Retrieve relevant chunks for `query` using mode-specific dual-corpus weighting."""
+        """核心检索入口：分别查培训手册和用户手册，过滤低分噪声块，再按模式配比合并返回。"""
         if not self.is_available() or not query or not query.strip():
             return []
 
@@ -193,13 +190,7 @@ class KnowledgeBaseSearcher:
         limit: int,
         demote_expr: bool = False,
     ) -> List[KBChunk]:
-        """Run BM25 weighted FTS5 query filtered by source_type.
-
-        Column weights in chunks_fts:
-            keywords_tok = 5.0
-            title_tok    = 3.0
-            body_tok     = 1.0
-        """
+        """在单个语料来源内执行 SQLite FTS5 BM25 算分查询（关键词权重 5.0、标题 3.0、正文 1.0）。"""
         sql = """
             SELECT
                 c.id,
@@ -244,7 +235,7 @@ class KnowledgeBaseSearcher:
 
     @staticmethod
     def format_chunks_for_prompt(chunks: List[KBChunk]) -> str:
-        """Format retrieved chunks into a clean context block for the LLM."""
+        """把查出来的多条知识库片段排版成清晰的参考资料段落，准备塞进大模型的系统提示词。"""
         if not chunks:
             return ""
         parts = [

@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Lightweight pure-Python Chinese/English tokenizer and GIS synonym expander.
+"""纯 Python 中英文分词与 GIS 同义词扩展模块。
 
-Zero external dependencies so it runs out-of-the-box inside QGIS Python.
-Shared by offline KB builder (tools/build_kb.py) and runtime search (kb_search.py).
+因为 SQLite 默认的英文分词器不会把连续的中文句子切开，这里用纯 Python 把中文切成
+2~3 字词块，再配合 GIS 中英文同义词表，实现零第三方依赖（无需 jieba）的本地中文检索。
+离线构建脚本（tools/build_kb.py）和插件运行时检索（kb_search.py）共用本文件。
 """
 
-import re
-from typing import List, Set
+import re  # Python 标准库：正则表达式，用来按字符类型提取中文、英文、数字和切分口语虚词
+from typing import List, Set  # Python 标准库：类型标注
 
-# Common Chinese/English stop-words to drop from search queries (keep in index)
+# 提问时要过滤掉的常见口语废词（不参与检索，避免挤占有效关键词名额）
 STOP_WORDS: Set[str] = {
     "如何", "怎么", "怎样", "请问", "一下", "我想", "我要", "帮我", "能否", "可以",
     "什么", "哪里", "在哪", "为什么", "为啥", "怎么弄", "怎么做", "怎么用", "怎么办",
@@ -89,10 +90,9 @@ _RE_ALNUM = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_\-\.:]*")
 
 
 def tokenize_for_index(text: str) -> str:
-    """Convert text into space-separated tokens suitable for SQLite FTS5 unicode61.
+    """把一段文本转成用空格隔开的词元，供 SQLite FTS5 建立倒排索引。
 
-    - English/numeric terms are lowercased and kept intact (plus split on separators).
-    - Chinese runs are split into bigrams and trigrams (or unigrams for 1-char runs).
+    处理规则：保留英文/数字/EPSG 代码（全小写），把连续汉字拆成 2 字和 3 字词块。
     """
     if not text:
         return ""
@@ -125,12 +125,9 @@ def tokenize_for_index(text: str) -> str:
 
 
 def extract_query_terms(query: str, max_terms: int = 64) -> List[str]:
-    """Extract deduplicated search tokens from a user query, with GIS synonym expansion.
+    """从用户的自然语言提问中提取去重后的检索关键词，并补充 GIS 等价同义词。
 
-    Order of priority (prevents long-sentence truncation and synonym flooding):
-    1. Direct English/alphanumeric tokens from the user's query
-    2. Clean Chinese 2-gram/3-gram tokens after splitting on conversational filler
-    3. Targeted equivalence synonyms for matched GIS triggers
+    优先级：原句英文词 > 清洗口语虚词后的中文词块 > 同义词扩展，防止长句被截断。
     """
     if not query:
         return []

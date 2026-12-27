@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Package qgis_ai_tutor/ into an installable QGIS plugin ZIP archive.
+"""插件一键打包脚本（开发者工具）。
 
-Usage:
-    python tools/package_zip.py
+作用：把 qgis_ai_tutor/ 文件夹干净地打包成 dist/qgis_ai_tutor.zip（自动剔除 __pycache__
+等缓存文件），生成的 ZIP 可直接发给同学在 QGIS 的“从 ZIP 安装”里安装。
+运行方式：python tools/package_zip.py
 """
 
-import struct
-import zipfile
-import zlib
-from pathlib import Path
+import struct   # Python 标准库：把整数按二进制大端格式打包（用于纯代码生成 PNG 图片文件头）
+import zipfile  # Python 标准库：创建高压缩率的 .zip 插件安装包
+import zlib     # Python 标准库：PNG 图片像素数据压缩与 CRC 校验计算
+from pathlib import Path  # Python 标准库：递归遍历插件目录中的所有文件
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT_DIR / "qgis_ai_tutor"
@@ -20,13 +21,14 @@ EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".bak", ".tmp"}
 
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    """按 PNG 图片规范封装单个数据块（长度 + 类型 + 内容 + 校验码）。"""
     chunk = chunk_type + data
     crc = zlib.crc32(chunk) & 0xFFFFFFFF
     return struct.pack(">I", len(data)) + chunk + struct.pack(">I", crc)
 
 
 def generate_default_icon(icon_path: Path, size: int = 64) -> None:
-    """Generate a crisp 64x64 QGIS-green rounded-badge PNG icon using pure stdlib."""
+    """若插件目录缺少 icon.png，用纯标准库逐像素生成一张 64x64 的 QGIS 绿色星形图标。"""
     rows = []
     cx, cy = size / 2.0, size / 2.0
     radius = size * 0.44
@@ -72,6 +74,7 @@ def generate_default_icon(icon_path: Path, size: int = 64) -> None:
 
 
 def build_zip() -> Path:
+    """检查图标与知识库是否就绪，把 qgis_ai_tutor/ 压缩为 dist/qgis_ai_tutor.zip。"""
     icon_path = PLUGIN_DIR / "icon.png"
     if not icon_path.is_file():
         generate_default_icon(icon_path)

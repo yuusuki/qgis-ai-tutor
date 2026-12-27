@@ -1,29 +1,31 @@
 # -*- coding: utf-8 -*-
-"""Offline builder script to compile the QGIS Chinese RAG knowledge base into SQLite FTS5.
+"""离线知识库打包脚本（开发者工具，不打入用户插件 ZIP）。
 
-Usage:
-    # Download directly from GitHub and build qgis_ai_tutor/data/qgis_kb.db:
-    python tools/build_kb.py
+作用：从 GitHub 下载 QGIS 中文知识库压缩包（或读取本地目录），按规则过滤冷门章节，
+合并本地 docs_补充/*.md 速查文档，按 '### ' 切块并预先中文分词，最终编译成单个
+SQLite FTS5 数据库文件 qgis_ai_tutor/data/qgis_kb.db 供插件毫秒级离线检索。
 
-    # Or build from a local clone of QGIS-AI-RAG-knowledge-base-language_chinese:
-    python tools/build_kb.py --source /path/to/QGIS-AI-RAG-knowledge-base-language_chinese
+常用命令：
+    python tools/build_kb.py              # 默认拉取 GitHub + 启用核心 UI 过滤 + 合并 docs_补充
+    python tools/build_kb.py --full       # 不做章节过滤，构建全量版
+    python tools/build_kb.py --source DIR # 从本地已下载的知识库目录构建
 """
 
-import argparse
-import io
+import argparse        # Python 标准库：解析命令行参数（如 --source、--full）
+import io              # Python 标准库：把下载到内存里的 ZIP 字节当成文件流读取，无需落盘临时文件
 import os
-import re
-import sqlite3
-import sys
-import urllib.request
-import zipfile
+import re              # Python 标准库：正则表达式，用来按 ### 切分文档和提取关键词元数据行
+import sqlite3         # Python 标准库：创建并写入本地 SQLite FTS5 全文检索数据库
+import sys             # Python 标准库：把项目根目录加入模块搜索路径，方便导入插件里的 tokenizer
+import urllib.request  # Python 标准库：从 GitHub 下载知识库 ZIP 压缩包
+import zipfile         # Python 标准库：在内存中直接解压并读取 ZIP 里的 Markdown 文件
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
-from qgis_ai_tutor.core.tokenizer import tokenize_for_index  # noqa: E402
+from qgis_ai_tutor.core.tokenizer import tokenize_for_index  # noqa: E402  # 复用插件同一套分词逻辑
 
 DEFAULT_REPO_ZIP_URL = (
     "https://github.com/yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese/"
@@ -85,7 +87,7 @@ _RE_STARS = re.compile(r"[★☆]{3}")
 def parse_markdown_chunks(
     content: str, source_type: str, filename: str
 ) -> List[Dict[str, str]]:
-    """Split a Markdown file by '### ' delimiter and extract structured metadata."""
+    """按 '### ' 把单篇 Markdown 拆成多个知识块，并解析出文档名、小节路径、关键词和难度星级。"""
     # Normalize line endings
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     # Split on lines starting with '### '
@@ -204,7 +206,7 @@ def build_sqlite_db(
     output_db: Path,
     apply_filter: bool = True,
 ) -> None:
-    """Parse all markdown files and write the SQLite FTS5 knowledge base."""
+    """把所有解析好的文本块写入 chunks 原文表和 chunks_fts 预分词索引表，并压缩优化体积。"""
     output_db.parent.mkdir(parents=True, exist_ok=True)
     if output_db.exists():
         output_db.unlink()

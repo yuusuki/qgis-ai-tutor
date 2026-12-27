@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Main QGIS plugin class managing toolbar action, menu entry, and dock lifecycle."""
+"""插件主控类：负责把插件注册到 QGIS 的工具栏和菜单栏，并控制右侧聊天面板的显示与关闭。"""
 
-from pathlib import Path
+from pathlib import Path  # Python 标准库：面向对象的路径处理工具（比拼字符串更安全、跨系统）
 
-from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtGui import QIcon
-from qgis.PyQt.QtWidgets import QAction
+# qgis.PyQt 是 QGIS 内置的桌面图形界面（GUI）库，用来画按钮、图标、弹窗和停靠侧边栏
+from qgis.PyQt.QtCore import Qt       # Qt 核心常量（这里用来指定侧边栏停靠在窗口右侧）
+from qgis.PyQt.QtGui import QIcon     # 用来加载插件图标图片（icon.png）
+from qgis.PyQt.QtWidgets import QAction  # 代表工具栏/菜单栏里的一个可点击按钮动作
 
-from .ui.dock_widget import QgisAiTutorDockWidget
+from .ui.dock_widget import QgisAiTutorDockWidget  # 本插件自己写的右侧聊天面板界面
 
 
 class QgisAiTutorPlugin:
@@ -21,10 +22,11 @@ class QgisAiTutorPlugin:
         self.dock_widget = None
 
     def initGui(self) -> None:
-        """Create menu entries and toolbar icons inside the QGIS GUI."""
+        """QGIS 启用插件时自动调用：创建工具栏按钮和菜单栏入口。"""
         icon_path = self.plugin_dir / "icon.png"
         icon = QIcon(str(icon_path)) if icon_path.is_file() else QIcon()
 
+        # 创建一个带勾选状态的按钮，点击时触发 toggle_dock 打开/隐藏侧边栏
         self.action = QAction(icon, "QGIS AI 教学助手", self.iface.mainWindow())
         self.action.setCheckable(True)
         self.action.setStatusTip("打开或关闭 QGIS AI 教学助手侧边栏")
@@ -34,7 +36,7 @@ class QgisAiTutorPlugin:
         self.iface.addPluginToMenu(self.menu_name, self.action)
 
     def unload(self) -> None:
-        """Remove plugin menu item, toolbar icon, and dock widget."""
+        """QGIS 关闭或卸载插件时自动调用：停止后台线程并清理界面按钮，防止内存泄漏。"""
         if self.dock_widget is not None:
             self.dock_widget.cleanup()
             self.iface.removeDockWidget(self.dock_widget)
@@ -47,7 +49,7 @@ class QgisAiTutorPlugin:
             self.action = None
 
     def toggle_dock(self, checked: bool = True) -> None:
-        """Show or hide the AI Tutor dock panel."""
+        """显示或隐藏右侧的 AI 助手面板（首次点击时才真正创建面板，加快 QGIS 启动速度）。"""
         if self.dock_widget is None:
             self.dock_widget = QgisAiTutorDockWidget(
                 self.iface, parent=self.iface.mainWindow()
@@ -65,6 +67,7 @@ class QgisAiTutorPlugin:
             self.dock_widget.hide()
 
     def _on_dock_visibility_changed(self, visible: bool) -> None:
+        """当用户点面板右上角叉号关闭侧边栏时，同步取消工具栏按钮的按下高亮状态。"""
         if self.action is not None:
             self.action.blockSignals(True)
             self.action.setChecked(visible)
