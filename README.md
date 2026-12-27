@@ -47,7 +47,7 @@ flowchart TD
 
 ---
 
-## 快速安装与使用（面向同学）
+## 快速安装与使用
 
 ### 1. 安装插件
 1. 下载或获取打包好的 [`dist/qgis_ai_tutor.zip`](dist/qgis_ai_tutor.zip)。
