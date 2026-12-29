@@ -10,10 +10,10 @@ from dataclasses import dataclass, field  # Python 标准库：定义图片附�
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-# qgis.PyQt.QtCore：内存缓冲区（把图片转成字节流）、信号与对齐常量
-from qgis.PyQt.QtCore import QBuffer, QIODevice, Qt, pyqtSignal
-# qgis.PyQt.QtGui：处理图片对象（QImage/QPixmap）和键盘按键事件（拦截回车发送）
-from qgis.PyQt.QtGui import QImage, QKeyEvent, QPixmap
+# qgis.PyQt.QtCore：内存缓冲区（把图片转成字节流）、URL 链接解析、信号与对齐常量
+from qgis.PyQt.QtCore import QBuffer, QIODevice, Qt, QUrl, pyqtSignal
+# qgis.PyQt.QtGui：处理图片对象（QImage/QPixmap）、键盘事件和调用系统浏览器打开外链
+from qgis.PyQt.QtGui import QDesktopServices, QImage, QKeyEvent, QPixmap
 # qgis.PyQt.QtWidgets：文件选择弹窗、消息提示框、多行输入框、富文本浏览框和布局控件
 from qgis.PyQt.QtWidgets import (
     QApplication,
@@ -59,6 +59,8 @@ class ChatEntry:
     kb_chunks: List[KBChunk] = field(default_factory=list)
     rewritten_query: str = ""
     reasoning: str = ""
+    reasoning_expanded: bool = True       # 思考中默认展开，正文开始输出后自动收起
+    reasoning_user_toggled: bool = False  # 记录用户是否手动点过展开/收起
     status_text: str = ""
 
 
@@ -150,7 +152,8 @@ class ChatTab(QWidget):
 
         # --- Chat Transcript Area ---
         self.transcript = QTextBrowser()
-        self.transcript.setOpenExternalLinks(True)
+        self.transcript.setOpenLinks(False)
+        self.transcript.anchorClicked.connect(self._on_anchor_clicked)
         self.transcript.setStyleSheet(
             "QTextBrowser {"
             "  background-color: #ffffff;"
@@ -417,7 +420,7 @@ class ChatTab(QWidget):
 
         # 2. Snapshot recent text history before appending current turn
         history_messages: List[Dict[str, str]] = []
-        for entry in self._entries:
+        for idx, entry in enumerate(self._entries):
             if entry.role in ("user", "assistant") and entry.text.strip():
                 history_messages.append({"role": entry.role, "content": entry.text})
 
@@ -479,6 +482,14 @@ class ChatTab(QWidget):
     def _on_chunk_received(self, token: str) -> None:
         if self._streaming_entry is None:
             return
+        # 正文开始输出时，若用户未手动干预，自动把长思考过程收起，保持画面清爽
+        if (
+            not self._streaming_entry.text
+            and token.strip()
+            and self._streaming_entry.reasoning.strip()
+            and not self._streaming_entry.reasoning_user_toggled
+        ):
+            self._streaming_entry.reasoning_expanded = False
         self._streaming_entry.text += token
         self._render_transcript(scroll_bottom=True)
 
@@ -495,6 +506,11 @@ class ChatTab(QWidget):
                 self._streaming_entry.text = full_text
             elif not self._streaming_entry.text.strip():
                 self._streaming_entry.text = "（已停止生成或模型返回空内容）"
+            if (
+                self._streaming_entry.reasoning.strip()
+                and not self._streaming_entry.reasoning_user_toggled
+            ):
+                self._streaming_entry.reasoning_expanded = False
         self._streaming_entry = None
         self._set_busy(False)
         self._render_transcript(scroll_bottom=True)
@@ -524,13 +540,33 @@ class ChatTab(QWidget):
             self._worker.request_stop()
             self._worker.wait(1500)
 
+    def _on_anchor_clicked(self, url: QUrl) -> None:
+        """拦截聊天区链接点击：内部 toggle-reasoning 链接用于展开/收起思考过程，其余外链交给系统浏览器。"""
+        if url.scheme() == "toggle-reasoning":
+            raw_idx = url.host() or url.path().lstrip("/")
+            try:
+                idx = int(raw_idx)
+            except ValueError:
+                return
+            if 0 <= idx < len(self._entries):
+                entry = self._entries[idx]
+                entry.reasoning_expanded = not entry.reasoning_expanded
+                entry.reasoning_user_toggled = True
+                self._render_transcript(scroll_bottom=False, preserve_scroll=True)
+            return
+        if url.scheme() in ("http", "https", "mailto"):
+            QDesktopServices.openUrl(url)
+
     # ------------------------------------------------------------------
     # Rendering
     # ------------------------------------------------------------------
-    def _render_transcript(self, scroll_bottom: bool = False) -> None:
+    def _render_transcript(
+        self, scroll_bottom: bool = False, preserve_scroll: bool = False
+    ) -> None:
         """把当前标签页的全部消息列表拼成 HTML 刷新到聊天窗口，并保持自动滚到最底部。"""
         sb = self.transcript.verticalScrollBar()
-        was_at_bottom = sb.value() >= sb.maximum() - 24
+        prev_scroll = sb.value()
+        was_at_bottom = prev_scroll >= sb.maximum() - 24
 
         blocks: List[str] = [
             "<html><body style='margin:0;padding:2px;color:#24292f;'>"
@@ -546,7 +582,7 @@ class ChatTab(QWidget):
                 "</div>"
             )
 
-        for entry in self._entries:
+        for idx, entry in enumerate(self._entries):
             if entry.role == "user":
                 img_note = ""
                 if entry.image_names:
@@ -597,13 +633,31 @@ class ChatTab(QWidget):
                     )
 
                 reasoning_html = ""
-                if entry.reasoning.strip():
-                    r_preview = html.escape(entry.reasoning.strip()).replace("\n", "<br/>")
-                    reasoning_html = (
-                        "<div style='font-size:12px;color:#6e7781;border-left:2px solid #d0d7de;"
-                        "padding-left:6px;margin-bottom:6px;'>"
-                        f"<b>思考过程：</b><br/>{r_preview}</div>"
-                    )
+                reasoning_clean = entry.reasoning.strip()
+                if reasoning_clean:
+                    char_cnt = len(reasoning_clean)
+                    if entry.reasoning_expanded:
+                        r_preview = html.escape(reasoning_clean).replace("\n", "<br/>")
+                        reasoning_html = (
+                            "<div style='font-size:12px;color:#57606a;background:#f8f9fb;"
+                            "border:1px solid #e1e4e8;border-left:3px solid #8b949e;"
+                            "border-radius:4px;padding:5px 8px;margin-bottom:6px;'>"
+                            f"<a href='toggle-reasoning://{idx}' "
+                            "style='color:#4a5568;font-weight:bold;text-decoration:none;'>"
+                            f"▾ 思考过程（共 {char_cnt} 字 — 点击收起）</a>"
+                            f"<div style='margin-top:4px;color:#6e7781;line-height:1.45;'>{r_preview}</div>"
+                            "</div>"
+                        )
+                    else:
+                        reasoning_html = (
+                            "<div style='font-size:12px;background:#f6f8fa;"
+                            "border:1px solid #e1e4e8;border-radius:4px;"
+                            "padding:4px 8px;margin-bottom:6px;'>"
+                            f"<a href='toggle-reasoning://{idx}' "
+                            "style='color:#57606a;text-decoration:none;'>"
+                            f"▸ 思考过程（已收起，共 {char_cnt} 字 — 点击展开）</a>"
+                            "</div>"
+                        )
 
                 if entry.text.strip():
                     body_html = markdown_to_html(entry.text)
@@ -630,5 +684,7 @@ class ChatTab(QWidget):
         blocks.append("</body></html>")
         self.transcript.setHtml("".join(blocks))
 
-        if scroll_bottom or was_at_bottom:
+        if preserve_scroll:
+            sb.setValue(min(prev_scroll, sb.maximum()))
+        elif scroll_bottom or was_at_bottom:
             sb.setValue(sb.maximum())
