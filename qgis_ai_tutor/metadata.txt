@@ -3,17 +3,20 @@ name=QGIS AI 教学助手
 qgisMinimumVersion=3.28
 qgisMaximumVersion=3.99
 description=面向零基础 GIS 学生的本地轻量 AI 问答与制图方案规划插件，支持中英文自动切换并内置 QGIS 中文知识库。
-version=0.1.0
+version=0.2.0
 author=yuusuki
 email=A15376267076@hotmail.com
 
 about=QGIS AI 教学助手（QGIS AI Tutor）是一款零外部重型依赖的本地轻量 QGIS 插件。支持接入用户自己的 OpenAI 兼容大模型 API Key（如 DeepSeek、硅基流动、通义千问、智谱、OpenAI、Ollama 等），根据 QGIS 界面语言自动切换中/英文界面与提示词，提供“独立问答（路线 A 前置路由与词改写）/ 制图方案（路线 B 自主工具调用）”两个独立标签页，自动只读采集当前 QGIS 工程上下文（图层、坐标系、字段），支持截图粘贴/上传与思考过程折叠，并内置基于 SQLite FTS5 的 QGIS 中文知识库（语料源自 GitHub: yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese，CC BY-SA 4.0）。
 
-changelog=0.1.0
+changelog=0.2.0
+    - Added automatic Chinese/English UI and system prompt switching based on QGIS locale (pure-Python i18n, zero compilation tools).
+    - Added collapsible/expandable reasoning section (auto-collapses once answer begins streaming).
+    - Added GNU GPLv3 LICENSE, plugins.xml custom repository manifest, and bilingual README.
+  0.1.0
     - Initial release of QGIS AI Tutor (QGIS 3.28 - 3.99 / 3.44 LTR, Qt5 & Qt6 compatible).
     - Dual independent tabs: Quick Q&A (Route A router + query rewrite) and Cartography Plan (Route B streaming Function Calling with automatic fallback).
-    - Automatic Chinese/English UI and system prompt switching based on QGIS locale.
-    - Read-only QGIS project context awareness, image/screenshot attachment, collapsible reasoning view, and hover info badges.
+    - Read-only QGIS project context awareness, image/screenshot attachment, and hover info badges.
     - Bundled 998-chunk SQLite FTS5 Chinese QGIS knowledge base with Processing Toolbox and China GIS quick references.
 
 tracker=https://github.com/yuusuki/qgis-ai-tutor/issues

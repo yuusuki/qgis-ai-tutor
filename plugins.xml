@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<plugins>
+  <pyqgis_plugin name="QGIS AI 教学助手" version="0.2.0">
+    <description><![CDATA[面向零基础 GIS 学生的本地轻量 AI 问答与制图方案规划插件，支持中英文自动切换并内置 QGIS 中文知识库。]]></description>
+    <about><![CDATA[QGIS AI 教学助手（QGIS AI Tutor）是一款零外部重型依赖的本地轻量 QGIS 插件。支持接入用户自己的 OpenAI 兼容大模型 API Key（如 DeepSeek、硅基流动、通义千问、智谱、OpenAI、Ollama 等），根据 QGIS 界面语言自动切换中/英文界面与提示词，提供“独立问答 / 制图方案”两个独立标签页，自动只读采集当前 QGIS 工程上下文（图层、坐标系、字段），支持截图粘贴/上传与思考过程折叠，并内置基于 SQLite FTS5 的 QGIS 中文知识库。]]></about>
+    <version>0.2.0</version>
+    <qgis_minimum_version>3.28</qgis_minimum_version>
+    <qgis_maximum_version>3.99</qgis_maximum_version>
+    <homepage><![CDATA[https://github.com/yuusuki/qgis-ai-tutor]]></homepage>
+    <file_name>qgis_ai_tutor.zip</file_name>
+    <icon>https://raw.githubusercontent.com/yuusuki/qgis-ai-tutor/main/qgis_ai_tutor/icon.png</icon>
+    <author_name><![CDATA[yuusuki]]></author_name>
+    <download_url>https://github.com/yuusuki/qgis-ai-tutor/releases/download/v0.2.0/qgis_ai_tutor.zip</download_url>
+    <uploaded_by><![CDATA[yuusuki]]></uploaded_by>
+    <create_date>2026-12-27T00:00:00</create_date>
+    <update_date>2026-12-30T19:55:00</update_date>
+    <experimental>False</experimental>
+    <deprecated>False</deprecated>
+    <tracker><![CDATA[https://github.com/yuusuki/qgis-ai-tutor/issues]]></tracker>
+    <repository><![CDATA[https://github.com/yuusuki/qgis-ai-tutor]]></repository>
+    <tags><![CDATA[ai,llm,rag,chinese,english,teaching,tutorial,assistant,cartography]]></tags>
+    <external_dependencies></external_dependencies>
+    <server>False</server>
+  </pyqgis_plugin>
+</plugins>
