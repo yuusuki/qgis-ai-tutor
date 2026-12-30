@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from qgis.PyQt.QtCore import QThread, pyqtSignal
 
 from .config import PluginSettings
+from .i18n import is_chinese_locale, tr  # 中英文自动国际化支持
 from .kb_search import KBChunk, KnowledgeBaseSearcher
 
 
@@ -36,6 +37,21 @@ _REWRITE_ROUTER_SYSTEM_PROMPT = (
     "优先使用 QGIS 官方中文术语（如：连接属性、属性连接、导入分隔文本、符号化、分类渲染、分级渲染、"
     "打印布局、图例项、比例尺、导出地图、坐标参照系、重投影图层、缓冲区、融合、裁剪、按掩膜图层裁剪栅格、"
     "IDW插值、修正几何图形、字段计算器、数据源编码、地理配准器、地图集、栅格计算器、山体阴影、坡度、拓扑检查器）。"
+)
+
+_REWRITE_ROUTER_SYSTEM_PROMPT_EN = (
+    "You are a search router and keyword rewriter for the built-in QGIS 3.34/3.44 knowledge base.\n"
+    "First decide whether the user's question requires looking up the QGIS User Manual, Training Manual, "
+    "or Processing Toolbox path reference:\n"
+    "- If it is just small talk (e.g., hello, thanks), pure GIS theory (no specific QGIS button/tool steps), "
+    "or a simple verbal clarification of steps already given in the previous turn, output strictly: NONE\n"
+    "- If it involves specific QGIS operations, menu/button locations, Processing Toolbox algorithm names, "
+    "parameters, error troubleshooting, or cartography steps, rewrite the question (using recent context) into "
+    "4 to 8 precise QGIS search keywords separated by spaces. Do not output any explanation, punctuation, "
+    "numbering, or newlines.\n"
+    "Because the bundled knowledge base is primarily in Chinese with English QGIS terms, include official "
+    "Chinese and/or English QGIS terms (e.g., Reproject layer 重投影图层, Clip raster by mask layer 按掩膜图层裁剪栅格, "
+    "Print Layout 打印布局, Symbology 符号化, Field Calculator 字段计算器, Buffer 缓冲区, Dissolve 融合, Hillshade 山体阴影)."
 )
 
 _SEARCH_KB_TOOL: Dict[str, Any] = {
@@ -54,6 +70,33 @@ _SEARCH_KB_TOOL: Dict[str, Any] = {
                 "query": {
                     "type": "string",
                     "description": "4~8 个精准的 QGIS 中英文检索关键词，用空格分隔，例如：'按掩膜图层裁剪栅格 等值线 山体阴影 GDAL'",
+                }
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+_SEARCH_KB_TOOL_EN: Dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "search_qgis_kb",
+        "description": (
+            "Search the bundled offline QGIS 3.34/3.44 knowledge base (User Manual, Training Manual, "
+            "Processing Toolbox path reference, and practical guides). Call this tool during cartography planning "
+            "when you need to verify menu paths, Processing Toolbox algorithm names, parameters, or steps; "
+            "complex tasks may call it across stages (e.g., reprojection & clipping first, then symbology & print layout). "
+            "Skip calling it for small talk, requirement clarification, or pure theory."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": (
+                        "4–8 precise QGIS keywords separated by spaces (English and/or Chinese QGIS terms work best "
+                        "since the bundled KB is primarily in Chinese), e.g.: 'Clip raster by mask layer 裁剪栅格 Contour Hillshade GDAL'"
+                    ),
                 }
             },
             "required": ["query"],
@@ -168,27 +211,43 @@ def route_and_rewrite_query(
     if not endpoint or not settings.model.strip() or not user_text.strip():
         return True, ""
 
+    zh = is_chinese_locale()
     context_lines: List[str] = []
     if recent_history:
         for msg in recent_history[-2:]:
-            role_lbl = "用户" if msg.get("role") == "user" else "助教"
+            if zh:
+                role_lbl = "用户" if msg.get("role") == "user" else "助教"
+            else:
+                role_lbl = "User" if msg.get("role") == "user" else "Assistant"
             snippet = (msg.get("content") or "").strip().replace("\n", " ")[:180]
             if snippet:
-                context_lines.append(f"{role_lbl}：{snippet}")
+                context_lines.append(f"{role_lbl}: {snippet}" if not zh else f"{role_lbl}：{snippet}")
 
-    if context_lines:
-        prompt_user = (
-            "最近对话摘要：\n"
-            + "\n".join(context_lines)
-            + f"\n\n当前用户提问：{user_text.strip()}\n请输出 NONE 或检索关键词："
-        )
+    if zh:
+        if context_lines:
+            prompt_user = (
+                "最近对话摘要：\n"
+                + "\n".join(context_lines)
+                + f"\n\n当前用户提问：{user_text.strip()}\n请输出 NONE 或检索关键词："
+            )
+        else:
+            prompt_user = f"当前用户提问：{user_text.strip()}\n请输出 NONE 或检索关键词："
+        router_sys_prompt = _REWRITE_ROUTER_SYSTEM_PROMPT
     else:
-        prompt_user = f"当前用户提问：{user_text.strip()}\n请输出 NONE 或检索关键词："
+        if context_lines:
+            prompt_user = (
+                "Recent conversation summary:\n"
+                + "\n".join(context_lines)
+                + f"\n\nCurrent user question: {user_text.strip()}\nOutput NONE or search keywords:"
+            )
+        else:
+            prompt_user = f"Current user question: {user_text.strip()}\nOutput NONE or search keywords:"
+        router_sys_prompt = _REWRITE_ROUTER_SYSTEM_PROMPT_EN
 
     payload: Dict[str, Any] = {
         "model": settings.model.strip(),
         "messages": [
-            {"role": "system", "content": _REWRITE_ROUTER_SYSTEM_PROMPT},
+            {"role": "system", "content": router_sys_prompt},
             {"role": "user", "content": prompt_user},
         ],
         "stream": False,
@@ -216,13 +275,14 @@ def test_api_connection(settings: PluginSettings) -> Tuple[bool, str]:
     """设置弹窗“测试连接”按钮调用：发一条最简测试消息验证地址、API Key 和模型名是否可用。"""
     endpoint = build_chat_endpoint(settings.base_url)
     if not endpoint:
-        return False, "请先填写有效的 API Base URL。"
+        return False, tr("请先填写有效的 API Base URL。")
     if not settings.model.strip():
-        return False, "请先填写模型名称。"
+        return False, tr("请先填写模型名称。")
 
+    ping_text = "你好，请回复OK" if is_chinese_locale() else "Hello, please reply OK"
     payload = {
         "model": settings.model.strip(),
-        "messages": [{"role": "user", "content": "你好，请回复OK"}],
+        "messages": [{"role": "user", "content": ping_text}],
         "stream": False,
     }
     try:
@@ -232,14 +292,14 @@ def test_api_connection(settings: PluginSettings) -> Tuple[bool, str]:
         if choices:
             msg = choices[0].get("message") or {}
             reply = (msg.get("content") or msg.get("reasoning_content") or "").strip()
-        return True, f"连接成功！模型返回：{reply[:60] or '(空响应)'}"
+        return True, tr("连接成功！模型返回：{reply}", reply=reply[:60] or tr("(空响应)"))
     except urllib.error.HTTPError as err:
         detail = _extract_http_error_detail(err)
-        return False, f"HTTP {err.code} 错误：{detail}"
+        return False, tr("HTTP {code} 错误：{detail}", code=err.code, detail=detail)
     except urllib.error.URLError as err:
-        return False, f"网络连接失败：{err.reason}"
+        return False, tr("网络连接失败：{reason}", reason=err.reason)
     except Exception as exc:
-        return False, f"测试失败：{exc}"
+        return False, tr("测试失败：{exc}", exc=exc)
 
 
 class LLMStreamWorker(QThread):
@@ -297,7 +357,7 @@ class LLMStreamWorker(QThread):
     def run(self) -> None:
         endpoint = build_chat_endpoint(self.settings.base_url)
         if not endpoint:
-            self.error_occurred.emit("未配置有效的 API Base URL，请先在设置中完成配置。")
+            self.error_occurred.emit(tr("未配置有效的 API Base URL，请先在设置中完成配置。"))
             return
 
         kb_enabled = (
@@ -328,7 +388,7 @@ class LLMStreamWorker(QThread):
             rewritten_query = ""
 
             if self.settings.enable_query_rewrite and not self._stop_requested:
-                self.status_changed.emit("正在分析问题并判断是否需要检索知识库...")
+                self.status_changed.emit(tr("正在分析问题并判断是否需要检索知识库..."))
                 need_search, rewritten_query = route_and_rewrite_query(
                     settings=self.settings,
                     user_text=self.user_text,
@@ -340,10 +400,10 @@ class LLMStreamWorker(QThread):
                 return
 
             if not need_search:
-                self.kb_ready.emit([], "模型判断无需检索知识库")
-                self.status_changed.emit("无需检索知识库，正在生成回答...")
+                self.kb_ready.emit([], tr("模型判断无需检索知识库"))
+                self.status_changed.emit(tr("无需检索知识库，正在生成回答..."))
             else:
-                self.status_changed.emit("正在检索本地 QGIS 知识库...")
+                self.status_changed.emit(tr("正在检索本地 QGIS 知识库..."))
                 search_query = (
                     f"{rewritten_query} {self.user_text}" if rewritten_query else self.user_text
                 )
@@ -353,7 +413,9 @@ class LLMStreamWorker(QThread):
                     top_k=self.settings.kb_top_k,
                 )
                 self.kb_ready.emit(kb_chunks, rewritten_query)
-                self.status_changed.emit(f"已检索到 {len(kb_chunks)} 条参考资料，正在生成回答...")
+                self.status_changed.emit(
+                    tr("已检索到 {count} 条参考资料，正在生成回答...", count=len(kb_chunks))
+                )
 
         if self._stop_requested:
             self.finished_ok.emit("")
@@ -488,42 +550,53 @@ class LLMStreamWorker(QThread):
         seen_chunk_ids = set()
         executed_queries: List[str] = []
 
+        search_kb_tool = _SEARCH_KB_TOOL if is_chinese_locale() else _SEARCH_KB_TOOL_EN
+
         for round_idx in range(MAX_TOOL_ROUNDS):
             if self._stop_requested:
                 self.finished_ok.emit("")
                 return True
 
             if round_idx == 0:
-                self.status_changed.emit("第 1 轮：模型正在分析制图需求并决定是否检索知识库...")
+                self.status_changed.emit(tr("第 1 轮：模型正在分析制图需求并决定是否检索知识库..."))
             else:
                 self.status_changed.emit(
-                    f"已完成 {len(executed_queries)} 次知识库检索，第 {round_idx + 1} 轮正在规划方案..."
+                    tr(
+                        "已完成 {queries} 次知识库检索，第 {round_num} 轮正在规划方案...",
+                        queries=len(executed_queries),
+                        round_num=round_idx + 1,
+                    )
                 )
 
             try:
                 content, _reasoning, tool_calls = self._stream_single_turn(
-                    endpoint, messages, tools=[_SEARCH_KB_TOOL]
+                    endpoint, messages, tools=[search_kb_tool]
                 )
             except urllib.error.HTTPError as err:
                 detail = _extract_http_error_detail(err)
                 # If provider/model does not support Function Calling, fall back cleanly to Route A
                 if err.code in (400, 404, 422, 501) and round_idx == 0:
-                    self.status_changed.emit("当前模型不支持工具调用，已自动切换至标准检索模式...")
+                    self.status_changed.emit(tr("当前模型不支持工具调用，已自动切换至标准检索模式..."))
                     return False
                 self._emit_http_error(err.code, detail)
                 return True
             except urllib.error.URLError as err:
-                self.error_occurred.emit(f"网络连接失败，请检查网络或代理设置：{err.reason}")
+                self.error_occurred.emit(
+                    tr("网络连接失败，请检查网络或代理设置：{reason}", reason=err.reason)
+                )
                 return True
             except TimeoutError:
                 self.error_occurred.emit(
-                    f"模型响应超时（已等待 {self.settings.timeout_sec} 秒），请重试或切换更快的模型。"
+                    tr(
+                        "模型响应超时（已等待 {timeout} 秒），请重试或切换更快的模型。",
+                        timeout=self.settings.timeout_sec,
+                    )
                 )
                 return True
             except Exception as exc:
                 if round_idx == 0:
                     return False
-                self.error_occurred.emit(f"发生未预期错误：{exc}")
+                self.error_occurred.emit(tr("发生未预期错误：{exc}", exc=exc))
                 return True
 
             if self._stop_requested:
@@ -533,7 +606,7 @@ class LLMStreamWorker(QThread):
             # Model decided NOT to call any (more) tools -> content was already streamed live!
             if not tool_calls:
                 if not executed_queries:
-                    self.kb_ready.emit([], "模型判断无需检索知识库")
+                    self.kb_ready.emit([], tr("模型判断无需检索知识库"))
                 self.finished_ok.emit(content)
                 return True
 
@@ -564,7 +637,7 @@ class LLMStreamWorker(QThread):
                     query_str = self.user_text
 
                 executed_queries.append(query_str)
-                self.status_changed.emit(f"正在检索知识库：「{query_str}」...")
+                self.status_changed.emit(tr("正在检索知识库：「{query}」...", query=query_str))
                 hits = self.searcher.search(
                     query=query_str,
                     mode="cartography",
@@ -578,7 +651,7 @@ class LLMStreamWorker(QThread):
                 tool_result_text = (
                     self.searcher.format_chunks_for_prompt(hits)
                     if hits
-                    else "未在本地知识库中检索到与该关键词直接相关的片段，可尝试换一组 QGIS 官方术语或基于通用知识作答。"
+                    else tr("未在本地知识库中检索到与该关键词直接相关的片段，可尝试换一组 QGIS 官方术语或基于通用知识作答。")
                 )
                 messages.append(
                     {
@@ -588,11 +661,12 @@ class LLMStreamWorker(QThread):
                     }
                 )
 
-            note = "自主检索：" + " ｜ ".join(executed_queries)
+            sep = " ｜ " if is_chinese_locale() else " | "
+            note = tr("自主检索：") + sep.join(executed_queries)
             self.kb_ready.emit(list(collected_chunks), note)
 
         # Hit MAX_TOOL_ROUNDS: stream final comprehensive plan without further tool calls
-        self.status_changed.emit("检索完成，正在整合最终分步制图方案...")
+        self.status_changed.emit(tr("检索完成，正在整合最终分步制图方案..."))
         self._stream_completion(endpoint, messages)
         return True
 
@@ -608,24 +682,34 @@ class LLMStreamWorker(QThread):
         except urllib.error.HTTPError as err:
             self._emit_http_error(err.code, _extract_http_error_detail(err))
         except urllib.error.URLError as err:
-            self.error_occurred.emit(f"网络连接失败，请检查网络或代理设置：{err.reason}")
+            self.error_occurred.emit(
+                tr("网络连接失败，请检查网络或代理设置：{reason}", reason=err.reason)
+            )
         except TimeoutError:
             self.error_occurred.emit(
-                f"模型响应超时（已等待 {self.settings.timeout_sec} 秒），请重试或切换更快的模型。"
+                tr(
+                    "模型响应超时（已等待 {timeout} 秒），请重试或切换更快的模型。",
+                    timeout=self.settings.timeout_sec,
+                )
             )
         except Exception as exc:
-            self.error_occurred.emit(f"发生未预期错误：{exc}")
+            self.error_occurred.emit(tr("发生未预期错误：{exc}", exc=exc))
 
     def _emit_http_error(self, code: int, detail: str) -> None:
         if code == 401:
-            self.error_occurred.emit(f"API Key 无效或已过期 (HTTP 401)：{detail}")
+            self.error_occurred.emit(tr("API Key 无效或已过期 (HTTP 401)：{detail}", detail=detail))
         elif code == 400 and (
             "image" in detail.lower()
             or "vision" in detail.lower()
             or "multimodal" in detail.lower()
         ):
             self.error_occurred.emit(
-                f"当前模型不支持图片输入 (HTTP 400)，请移除图片或切换至视觉多模态模型。\n原始信息：{detail}"
+                tr(
+                    "当前模型不支持图片输入 (HTTP 400)，请移除图片或切换至视觉多模态模型。\n原始信息：{detail}",
+                    detail=detail,
+                )
             )
         else:
-            self.error_occurred.emit(f"API 请求失败 (HTTP {code})：{detail}")
+            self.error_occurred.emit(
+                tr("API 请求失败 (HTTP {code})：{detail}", code=code, detail=detail)
+            )

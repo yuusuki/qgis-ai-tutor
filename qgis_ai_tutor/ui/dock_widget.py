@@ -21,6 +21,7 @@ from qgis.PyQt.QtWidgets import (
 
 from ..core.config import PluginSettings, load_settings, save_settings
 from ..core.context_collector import collect_qgis_context
+from ..core.i18n import tr  # 中英文自动国际化翻译函数
 from ..core.kb_search import KnowledgeBaseSearcher
 from .chat_tab import ChatTab
 from .settings_dialog import SettingsDialog, create_info_badge
@@ -31,11 +32,13 @@ class _ContextPreviewDialog(QDialog):
 
     def __init__(self, context_text: str, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("当前 QGIS 工程上下文预览（只读）")
+        self.setWindowTitle(tr("当前 QGIS 工程上下文预览（只读）"))
         self.resize(520, 380)
         layout = QVBoxLayout(self)
 
-        hint = QLabel("勾选“附带当前工程上下文”后，以下信息会自动附带给大模型，帮助它结合你的真实图层进行指导：")
+        hint = QLabel(
+            tr("勾选“附带当前工程上下文”后，以下信息会自动附带给大模型，帮助它结合你的真实图层进行指导：")
+        )
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#57606a;")
         layout.addWidget(hint)
@@ -47,7 +50,7 @@ class _ContextPreviewDialog(QDialog):
         layout.addWidget(viewer, 1)
 
         btns = QDialogButtonBox(QDialogButtonBox.Close)
-        btns.button(QDialogButtonBox.Close).setText("关闭")
+        btns.button(QDialogButtonBox.Close).setText(tr("关闭"))
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
 
@@ -56,7 +59,7 @@ class QgisAiTutorDockWidget(QDockWidget):
     """插件主侧边栏：统筹全局设置、本地知识库检索器实例，以及“独立问答 / 制图方案”两个标签页。"""
 
     def __init__(self, iface, parent=None) -> None:
-        super().__init__("QGIS AI 教学助手", parent)
+        super().__init__(tr("QGIS AI 教学助手"), parent)
         self.iface = iface
         self.setObjectName("QgisAiTutorDockWidget")
         self.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
@@ -80,30 +83,32 @@ class QgisAiTutorDockWidget(QDockWidget):
         top_row = QHBoxLayout()
         top_row.setSpacing(6)
 
-        self.ctx_check = QCheckBox("附带当前工程上下文")
+        self.ctx_check = QCheckBox(tr("附带当前工程上下文"))
         self.ctx_check.setChecked(self._settings.include_qgis_context)
         self.ctx_check.toggled.connect(self._on_context_toggled)
         top_row.addWidget(self.ctx_check)
 
         top_row.addWidget(
             create_info_badge(
-                "<b>附带当前工程上下文（只读）</b><br/>"
-                "勾选后，提问时会自动把你当前打开的图层名、坐标系（CRS）、字段名和 QGIS 版本发给 AI，"
-                "让它结合你的真实数据给出精准步骤。<br/>"
-                "本功能为纯只读采集，绝不会修改你的图层或工程文件；点击右侧「预览」可随时查看发送内容。",
+                tr(
+                    "<b>附带当前工程上下文（只读）</b><br/>"
+                    "勾选后，提问时会自动把你当前打开的图层名、坐标系（CRS）、字段名和 QGIS 版本发给 AI，"
+                    "让它结合你的真实数据给出精准步骤。<br/>"
+                    "本功能为纯只读采集，绝不会修改你的图层或工程文件；点击右侧「预览」可随时查看发送内容。"
+                ),
                 container,
             )
         )
 
-        self.preview_ctx_btn = QPushButton("预览")
-        self.preview_ctx_btn.setFixedWidth(44)
-        self.preview_ctx_btn.setToolTip("查看当前将被发送给 AI 的工程上下文内容")
+        self.preview_ctx_btn = QPushButton(tr("预览"))
+        self.preview_ctx_btn.setMinimumWidth(44)
+        self.preview_ctx_btn.setToolTip(tr("查看当前将被发送给 AI 的工程上下文内容"))
         self.preview_ctx_btn.clicked.connect(self._on_preview_context)
         top_row.addWidget(self.preview_ctx_btn)
 
         top_row.addStretch(1)
 
-        self.settings_btn = QPushButton("⚙ API 设置")
+        self.settings_btn = QPushButton(tr("⚙ API 设置"))
         self.settings_btn.clicked.connect(self.open_settings_dialog)
         top_row.addWidget(self.settings_btn)
 
@@ -124,16 +129,16 @@ class QgisAiTutorDockWidget(QDockWidget):
         tab_specs = [
             (
                 "qa",
-                "💬 独立问答",
-                "欢迎来到 **独立问答** 模式！适合随时查询 QGIS 按钮位置、工具箱路径、参数含义或排查报错。",
-                "直接描述你遇到的操作问题、工具名或粘贴报错截图（Enter 发送，Shift+Enter 换行，支持 Ctrl+V 粘贴截图）...",
+                tr("💬 独立问答"),
+                tr("欢迎来到 **独立问答** 模式！适合随时查询 QGIS 按钮位置、工具箱路径、参数含义或排查报错。"),
+                tr("直接描述你遇到的操作问题、工具名或粘贴报错截图（Enter 发送，Shift+Enter 换行，支持 Ctrl+V 粘贴截图）..."),
                 prompts_dir / "qa.txt",
             ),
             (
                 "cartography",
-                "🗺️ 制图方案",
-                "欢迎来到 **制图方案规划** 模式！告诉我你想做出一张什么样子的地图（也可以贴一张参考效果图），我会结合你的现有图层为你规划分步详细路径。",
-                "描述你想做的地图效果、目标主题或粘贴参考图...",
+                tr("🗺️ 制图方案"),
+                tr("欢迎来到 **制图方案规划** 模式！告诉我你想做出一张什么样子的地图（也可以贴一张参考效果图），我会结合你的现有图层为你规划分步详细路径。"),
+                tr("描述你想做的地图效果、目标主题或粘贴参考图..."),
                 prompts_dir / "cartography.txt",
             ),
         ]
@@ -183,16 +188,16 @@ class QgisAiTutorDockWidget(QDockWidget):
     def _refresh_status_bar(self) -> None:
         stats = self._searcher.get_stats()
         if stats.get("status") == "ok":
-            kb_text = f"📚 知识库就绪（{stats.get('total_chunks', '?')} 条）"
+            kb_text = tr("📚 知识库就绪（{count} 条）", count=stats.get("total_chunks", "?"))
         else:
-            kb_text = "⚠️ 未找到知识库索引"
+            kb_text = tr("⚠️ 未找到知识库索引")
 
         if self._settings.is_configured():
-            vision_tag = "｜支持发图" if self._settings.supports_vision() else "｜纯文本"
+            vision_tag = tr("｜支持发图") if self._settings.supports_vision() else tr("｜纯文本")
             model_text = f"🤖 {self._settings.model}{vision_tag}"
             self.settings_btn.setStyleSheet("")
         else:
-            model_text = "⚠️ 请先点击右上角「API 设置」填写 API Key"
+            model_text = tr("⚠️ 请先点击右上角「API 设置」填写 API Key")
             self.settings_btn.setStyleSheet(
                 "QPushButton { background-color:#fff8c5; border:1px solid #d4a72c; "
                 "border-radius:4px; padding:3px 8px; font-weight:bold; color:#7d4e00; }"

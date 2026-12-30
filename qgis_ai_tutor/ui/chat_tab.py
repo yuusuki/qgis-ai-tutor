@@ -32,6 +32,7 @@ from qgis.PyQt.QtWidgets import (
 
 from ..core.config import PluginSettings
 from ..core.context_collector import collect_qgis_context
+from ..core.i18n import is_chinese_locale, tr  # 中英文自动国际化支持
 from ..core.kb_search import KBChunk, KnowledgeBaseSearcher
 from ..core.llm_client import (
     LLMStreamWorker,
@@ -200,19 +201,19 @@ class ChatTab(QWidget):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
 
-        self.add_img_btn = QPushButton("📎 图片")
-        self.add_img_btn.setToolTip("上传参考地图或报错截图（也支持直接在输入框按 Ctrl+V 粘贴截图）")
+        self.add_img_btn = QPushButton(tr("📎 图片"))
+        self.add_img_btn.setToolTip(tr("上传参考地图或报错截图（也支持直接在输入框按 Ctrl+V 粘贴截图）"))
         self.add_img_btn.clicked.connect(self._on_pick_image)
         btn_row.addWidget(self.add_img_btn)
 
-        self.clear_btn = QPushButton("清空对话")
-        self.clear_btn.setToolTip("清空当前标签页的聊天记录（不影响其他标签页）")
+        self.clear_btn = QPushButton(tr("清空对话"))
+        self.clear_btn.setToolTip(tr("清空当前标签页的聊天记录（不影响其他标签页）"))
         self.clear_btn.clicked.connect(self._on_clear_chat)
         btn_row.addWidget(self.clear_btn)
 
         btn_row.addStretch(1)
 
-        self.send_btn = QPushButton("发送")
+        self.send_btn = QPushButton(tr("发送"))
         self.send_btn.setMinimumWidth(78)
         self.send_btn.setStyleSheet(
             "QPushButton {"
@@ -230,28 +231,37 @@ class ChatTab(QWidget):
     # Prompt loading
     # ------------------------------------------------------------------
     def _load_system_prompt(self) -> str:
-        """每次发送前直接从磁盘读取对应的提示词 .txt 文件，因此修改提示词无需重启 QGIS 即可生效。"""
-        if self.prompt_path.is_file():
-            try:
-                text = self.prompt_path.read_text(encoding="utf-8").strip()
-                if text:
-                    return text
-            except Exception:
-                pass
-        return "你是一位专业的 QGIS 中文教学与制图助手，请清晰分步回答用户问题。"
+        """每次发送前直接从磁盘读取对应的提示词 .txt 文件（英文界面自动优先读取 *_en.txt），无需重启 QGIS 即可生效。"""
+        candidates: List[Path] = []
+        if not is_chinese_locale():
+            en_path = self.prompt_path.with_name(
+                f"{self.prompt_path.stem}_en{self.prompt_path.suffix}"
+            )
+            candidates.append(en_path)
+        candidates.append(self.prompt_path)
+
+        for path in candidates:
+            if path.is_file():
+                try:
+                    text = path.read_text(encoding="utf-8").strip()
+                    if text:
+                        return text
+                except Exception:
+                    pass
+        return tr("你是一位专业的 QGIS 中文教学与制图助手，请清晰分步回答用户问题。")
 
     # ------------------------------------------------------------------
     # Image Attachments
     # ------------------------------------------------------------------
     def _on_pick_image(self) -> None:
         if len(self._attachments) >= 3:
-            QMessageBox.information(self, "提示", "单条消息最多附带 3 张图片。")
+            QMessageBox.information(self, tr("提示"), tr("单条消息最多附带 3 张图片。"))
             return
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            "选择参考地图或报错截图",
+            tr("选择参考地图或报错截图"),
             "",
-            "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)",
+            tr("图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)"),
         )
         for path_str in files:
             if len(self._attachments) >= 3:
@@ -263,10 +273,10 @@ class ChatTab(QWidget):
 
     def _on_image_pasted(self, image: QImage) -> None:
         if len(self._attachments) >= 3:
-            QMessageBox.information(self, "提示", "单条消息最多附带 3 张图片。")
+            QMessageBox.information(self, tr("提示"), tr("单条消息最多附带 3 张图片。"))
             return
         self._paste_counter += 1
-        self._add_qimage_attachment(image, f"粘贴截图_{self._paste_counter}.jpg")
+        self._add_qimage_attachment(image, tr("粘贴截图_{n}.jpg", n=self._paste_counter))
 
     def _add_qimage_attachment(self, image: QImage, name: str) -> None:
         data_url = _qimage_to_compressed_data_url(image)
@@ -337,7 +347,7 @@ class ChatTab(QWidget):
         self.add_img_btn.setEnabled(not busy)
         self.clear_btn.setEnabled(not busy)
         if busy:
-            self.send_btn.setText("停止")
+            self.send_btn.setText(tr("停止"))
             self.send_btn.setStyleSheet(
                 "QPushButton {"
                 "  background-color: #cf222e; color: white; font-weight: bold;"
@@ -346,7 +356,7 @@ class ChatTab(QWidget):
                 "QPushButton:hover { background-color: #a40e26; }"
             )
         else:
-            self.send_btn.setText("发送")
+            self.send_btn.setText(tr("发送"))
             self.send_btn.setStyleSheet(
                 "QPushButton {"
                 "  background-color: #1a73e8; color: white; font-weight: bold;"
@@ -370,8 +380,8 @@ class ChatTab(QWidget):
         if not settings.is_configured():
             reply = QMessageBox.question(
                 self,
-                "尚未配置 API Key",
-                "请先配置大模型 API Key 后再提问。是否现在打开设置？",
+                tr("尚未配置 API Key"),
+                tr("请先配置大模型 API Key 后再提问。是否现在打开设置？"),
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.Yes,
             )
@@ -384,16 +394,19 @@ class ChatTab(QWidget):
         if attachments_to_send and not settings.supports_vision():
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Warning)
-            box.setWindowTitle("当前模型可能不支持图片")
+            box.setWindowTitle(tr("当前模型可能不支持图片"))
             box.setText(
-                f"你当前配置的模型是 <b>{html.escape(settings.model)}</b>，它通常是纯文本模型。\n"
-                "如果直接发送图片，API 可能会报错。"
+                tr(
+                    "你当前配置的模型是 <b>{model}</b>，它通常是纯文本模型。\n"
+                    "如果直接发送图片，API 可能会报错。",
+                    model=html.escape(settings.model),
+                )
             )
-            box.setInformativeText("请选择处理方式：")
-            btn_switch = box.addButton("打开设置切换视觉模型", QMessageBox.ActionRole)
-            btn_strip = box.addButton("移除图片仅发文字", QMessageBox.AcceptRole)
-            btn_force = box.addButton("仍然尝试发送", QMessageBox.DestructiveRole)
-            box.addButton("取消", QMessageBox.RejectRole)
+            box.setInformativeText(tr("请选择处理方式："))
+            btn_switch = box.addButton(tr("打开设置切换视觉模型"), QMessageBox.ActionRole)
+            btn_strip = box.addButton(tr("移除图片仅发文字"), QMessageBox.AcceptRole)
+            btn_force = box.addButton(tr("仍然尝试发送"), QMessageBox.DestructiveRole)
+            box.addButton(tr("取消"), QMessageBox.RejectRole)
             box.exec_()
 
             clicked = box.clickedButton()
@@ -411,7 +424,7 @@ class ChatTab(QWidget):
                 return
 
         if not user_text and attachments_to_send:
-            user_text = "请帮我分析这张图片，并结合 QGIS 给出具体操作指导。"
+            user_text = tr("请帮我分析这张图片，并结合 QGIS 给出具体操作指导。")
 
         # 1. Collect read-only QGIS project context on UI thread (fast & thread-safe)
         qgis_context = ""
@@ -437,7 +450,7 @@ class ChatTab(QWidget):
         self._streaming_entry = ChatEntry(
             role="assistant",
             text="",
-            status_text="正在分析问题并连接模型...",
+            status_text=tr("正在分析问题并连接模型..."),
         )
         self._entries.append(self._streaming_entry)
 
@@ -505,7 +518,7 @@ class ChatTab(QWidget):
             if full_text and not self._streaming_entry.text:
                 self._streaming_entry.text = full_text
             elif not self._streaming_entry.text.strip():
-                self._streaming_entry.text = "（已停止生成或模型返回空内容）"
+                self._streaming_entry.text = tr("（已停止生成或模型返回空内容）")
             if (
                 self._streaming_entry.reasoning.strip()
                 and not self._streaming_entry.reasoning_user_toggled
@@ -519,7 +532,7 @@ class ChatTab(QWidget):
         if self._streaming_entry is not None:
             self._streaming_entry.status_text = ""
             if self._streaming_entry.text.strip():
-                self._streaming_entry.text += f"\n\n> ⚠️ **中断错误**：{err_msg}"
+                self._streaming_entry.text += tr("\n\n> ⚠️ **中断错误**：{err_msg}", err_msg=err_msg)
             else:
                 self._streaming_entry.role = "system_notice"
                 self._streaming_entry.text = f"⚠️ {err_msg}"
@@ -541,9 +554,9 @@ class ChatTab(QWidget):
             self._worker.wait(1500)
 
     def _on_anchor_clicked(self, url: QUrl) -> None:
-        """拦截聊天区链接点击：内部 toggle-reasoning 链接用于展开/收起思考过程，其余外链交给系统浏览器。"""
-        if url.scheme() == "toggle-reasoning":
-            raw_idx = url.host() or url.path().lstrip("/")
+        """拦截聊天区链接点击：内部 qgistutor://toggle-reasoning/<idx> 用于展开/收起思考过程，其余外链交给系统浏览器。"""
+        if url.scheme() == "qgistutor" and url.host() == "toggle-reasoning":
+            raw_idx = url.path().lstrip("/")
             try:
                 idx = int(raw_idx)
             except ValueError:
@@ -582,20 +595,22 @@ class ChatTab(QWidget):
                 "</div>"
             )
 
+        zh = is_chinese_locale()
         for idx, entry in enumerate(self._entries):
             if entry.role == "user":
                 img_note = ""
                 if entry.image_names:
-                    names = "、".join(html.escape(n) for n in entry.image_names)
+                    sep = "、" if zh else ", "
+                    names = sep.join(html.escape(n) for n in entry.image_names)
                     img_note = (
-                        f"<div style='font-size:12px;color:#0969da;margin-bottom:4px;'>"
-                        f"🖼️ 已附带图片：{names}</div>"
+                        "<div style='font-size:12px;color:#0969da;margin-bottom:4px;'>"
+                        f"{tr('🖼️ 已附带图片：{names}', names=names)}</div>"
                     )
                 escaped = html.escape(entry.text).replace("\n", "<br/>")
                 blocks.append(
                     "<div style='background:#e8f0fe;border:1px solid #d2e3fc;"
                     "border-radius:8px;padding:8px 10px;margin:8px 0 6px 18px;'>"
-                    "<div style='font-size:12px;font-weight:bold;color:#174ea6;margin-bottom:3px;'>你</div>"
+                    f"<div style='font-size:12px;font-weight:bold;color:#174ea6;margin-bottom:3px;'>{html.escape(tr('你'))}</div>"
                     f"{img_note}"
                     f"<div style='line-height:1.5;'>{escaped}</div>"
                     "</div>"
@@ -613,18 +628,29 @@ class ChatTab(QWidget):
                 if entry.kb_chunks or entry.rewritten_query:
                     meta_lines = []
                     if entry.rewritten_query:
-                        if entry.rewritten_query == "模型判断无需检索知识库":
-                            meta_lines.append(f"🔍 检索决策：{html.escape(entry.rewritten_query)}")
-                        elif entry.rewritten_query.startswith("自主检索："):
+                        if entry.rewritten_query == tr("模型判断无需检索知识库"):
+                            meta_lines.append(
+                                tr("🔍 检索决策：{decision}", decision=html.escape(entry.rewritten_query))
+                            )
+                        elif entry.rewritten_query.startswith(tr("自主检索：")):
                             meta_lines.append(f"🔍 {html.escape(entry.rewritten_query)}")
                         else:
-                            meta_lines.append(f"🔍 检索词：{html.escape(entry.rewritten_query)}")
+                            meta_lines.append(
+                                tr("🔍 检索词：{query}", query=html.escape(entry.rewritten_query))
+                            )
                     if entry.kb_chunks:
                         ref_items = []
                         for c in entry.kb_chunks[:5]:
                             ref_items.append(f"[{c.source_label}] {html.escape(c.section_path)}")
-                        more = f" 等 {len(entry.kb_chunks)} 条" if len(entry.kb_chunks) > 5 else ""
-                        meta_lines.append(f"📚 参考知识库：{' ｜ '.join(ref_items)}{more}")
+                        more = (
+                            tr(" 等 {count} 条", count=len(entry.kb_chunks))
+                            if len(entry.kb_chunks) > 5
+                            else ""
+                        )
+                        ref_sep = " ｜ " if zh else " | "
+                        meta_lines.append(
+                            tr("📚 参考知识库：{refs}{more}", refs=ref_sep.join(ref_items), more=more)
+                        )
                     kb_html = (
                         "<div style='font-size:12px;color:#57606a;background:#f6f8fa;"
                         "border-radius:4px;padding:4px 6px;margin-bottom:6px;line-height:1.45;'>"
@@ -642,9 +668,9 @@ class ChatTab(QWidget):
                             "<div style='font-size:12px;color:#57606a;background:#f8f9fb;"
                             "border:1px solid #e1e4e8;border-left:3px solid #8b949e;"
                             "border-radius:4px;padding:5px 8px;margin-bottom:6px;'>"
-                            f"<a href='toggle-reasoning://{idx}' "
+                            f"<a href='qgistutor://toggle-reasoning/{idx}' "
                             "style='color:#4a5568;font-weight:bold;text-decoration:none;'>"
-                            f"▾ 思考过程（共 {char_cnt} 字 — 点击收起）</a>"
+                            f"{tr('▾ 思考过程（共 {count} 字 — 点击收起）', count=char_cnt)}</a>"
                             f"<div style='margin-top:4px;color:#6e7781;line-height:1.45;'>{r_preview}</div>"
                             "</div>"
                         )
@@ -653,21 +679,21 @@ class ChatTab(QWidget):
                             "<div style='font-size:12px;background:#f6f8fa;"
                             "border:1px solid #e1e4e8;border-radius:4px;"
                             "padding:4px 8px;margin-bottom:6px;'>"
-                            f"<a href='toggle-reasoning://{idx}' "
+                            f"<a href='qgistutor://toggle-reasoning/{idx}' "
                             "style='color:#57606a;text-decoration:none;'>"
-                            f"▸ 思考过程（已收起，共 {char_cnt} 字 — 点击展开）</a>"
+                            f"{tr('▸ 思考过程（已收起，共 {count} 字 — 点击展开）', count=char_cnt)}</a>"
                             "</div>"
                         )
 
                 if entry.text.strip():
                     body_html = markdown_to_html(entry.text)
                 else:
-                    stage = html.escape(entry.status_text or "正在思考与检索知识库...")
+                    stage = html.escape(entry.status_text or tr("正在思考与检索知识库..."))
                     body_html = (
                         "<div style='color:#57606a;line-height:1.55;'>"
                         f"⏳ {stage}<br/>"
                         "<span style='font-size:12px;color:#8b949e;'>"
-                        "面对复杂任务时可能等待时间较长，请耐心等待</span>"
+                        f"{html.escape(tr('面对复杂任务时可能等待时间较长，请耐心等待'))}</span>"
                         "</div>"
                     )
 
@@ -675,7 +701,7 @@ class ChatTab(QWidget):
                     "<div style='background:#ffffff;border:1px solid #e1e4e8;"
                     "border-radius:8px;padding:8px 10px;margin:6px 12px 10px 0;'>"
                     "<div style='font-size:12px;font-weight:bold;color:#1a7f37;margin-bottom:4px;'>"
-                    "QGIS AI 助教</div>"
+                    f"{html.escape(tr('QGIS AI 助教'))}</div>"
                     f"{kb_html}{reasoning_html}"
                     f"<div>{body_html}</div>"
                     "</div>"

@@ -10,6 +10,7 @@ from dataclasses import dataclass  # Python 标准库：定义存放单条检索
 from pathlib import Path           # Python 标准库：文件路径处理
 from typing import Dict, List, Optional, Tuple  # Python 标准库：类型标注
 
+from .i18n import is_chinese_locale, tr  # 中英文自动国际化支持
 from .tokenizer import extract_query_terms  # 本插件的分词器，把提问切分成检索词
 
 
@@ -30,8 +31,8 @@ class KBChunk:
     @property
     def source_label(self) -> str:
         if self.source_type == "training_manual":
-            return "培训手册"
-        return "用户手册"
+            return tr("培训手册")
+        return tr("用户手册")
 
 
 # Mode-specific retrieval quotas: (training_manual_count, user_manual_count)
@@ -177,7 +178,7 @@ class KnowledgeBaseSearcher:
         for chunk in results:
             if len(chunk.content) > max_chars_per_chunk:
                 chunk.content = (
-                    chunk.content[:max_chars_per_chunk].rstrip() + "\n...(内容已截断)"
+                    chunk.content[:max_chars_per_chunk].rstrip() + tr("\n...(内容已截断)")
                 )
 
         return results[:top_k]
@@ -238,10 +239,20 @@ class KnowledgeBaseSearcher:
         """把查出来的多条知识库片段排版成清晰的参考资料段落，准备塞进大模型的系统提示词。"""
         if not chunks:
             return ""
-        parts = [
-            "以下是从内置 QGIS 中文知识库中检索到的参考资料（请优先依据这些准确的菜单路径与概念作答，不要编造不存在的菜单项）："
-        ]
-        for idx, chunk in enumerate(chunks, start=1):
-            header = f"[参考 {idx} | {chunk.source_label} | {chunk.doc_name} - {chunk.section_path}]"
-            parts.append(f"{header}\n{chunk.content}")
+        if is_chinese_locale():
+            parts = [
+                "以下是从内置 QGIS 中文知识库中检索到的参考资料（请优先依据这些准确的菜单路径与概念作答，不要编造不存在的菜单项）："
+            ]
+            for idx, chunk in enumerate(chunks, start=1):
+                header = f"[参考 {idx} | {chunk.source_label} | {chunk.doc_name} - {chunk.section_path}]"
+                parts.append(f"{header}\n{chunk.content}")
+        else:
+            parts = [
+                "Below are reference excerpts retrieved from the built-in QGIS knowledge base "
+                "(prioritize these accurate menu paths and concepts and do not fabricate non-existent menu items; "
+                "translate Chinese UI terms into accurate English QGIS UI names where needed):"
+            ]
+            for idx, chunk in enumerate(chunks, start=1):
+                header = f"[Ref {idx} | {chunk.source_label} | {chunk.doc_name} - {chunk.section_path}]"
+                parts.append(f"{header}\n{chunk.content}")
         return "\n\n---\n\n".join(parts)

@@ -8,6 +8,7 @@ from qgis.PyQt.QtCore import Qt       # Qt 核心常量（这里用来指定侧�
 from qgis.PyQt.QtGui import QIcon     # 用来加载插件图标图片（icon.png）
 from qgis.PyQt.QtWidgets import QAction  # 代表工具栏/菜单栏里的一个可点击按钮动作
 
+from .core.i18n import tr                        # 本插件的中英文自动国际化翻译函数
 from .ui.dock_widget import QgisAiTutorDockWidget  # 本插件自己写的右侧聊天面板界面
 
 
@@ -17,7 +18,7 @@ class QgisAiTutorPlugin:
     def __init__(self, iface) -> None:
         self.iface = iface
         self.plugin_dir = Path(__file__).resolve().parent
-        self.menu_name = "&QGIS AI 教学助手"
+        self.menu_name = tr("&QGIS AI 教学助手")
         self.action = None
         self.dock_widget = None
 
@@ -27,9 +28,9 @@ class QgisAiTutorPlugin:
         icon = QIcon(str(icon_path)) if icon_path.is_file() else QIcon()
 
         # 创建一个带勾选状态的按钮，点击时触发 toggle_dock 打开/隐藏侧边栏
-        self.action = QAction(icon, "QGIS AI 教学助手", self.iface.mainWindow())
+        self.action = QAction(icon, tr("QGIS AI 教学助手"), self.iface.mainWindow())
         self.action.setCheckable(True)
-        self.action.setStatusTip("打开或关闭 QGIS AI 教学助手侧边栏")
+        self.action.setStatusTip(tr("打开或关闭 QGIS AI 教学助手侧边栏"))
         self.action.triggered.connect(self.toggle_dock)
 
         self.iface.addToolBarIcon(self.action)

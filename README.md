@@ -2,8 +2,10 @@
 
 [![QGIS](https://img.shields.io/badge/QGIS-3.44%20LTR%20(3.28%2B)-589632.svg)](https://qgis.org/)
 [![Dependencies](https://img.shields.io/badge/External%20Deps-Zero-blue.svg)](#核心亮点)
-[![License: GPL v2+](https://img.shields.io/badge/Code%20License-GPL--2.0--or--later-green.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
+[![License: GPL v3+](https://img.shields.io/badge/Code%20License-GPL--3.0--or--later-green.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 [![KB License: CC BY-SA 4.0](https://img.shields.io/badge/KB%20License-CC%20BY--SA%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-sa/4.0/)
+
+> **English Version:** The English README is located below the Chinese version — [Jump to English README](#english-readme).
 
 一款专为高校 GIS 零基础学生与日常制图学习者打造的 **本地轻量 QGIS AI 助手插件**。无需自建后端服务器、无需折腾任何 Python 第三方依赖，学生只需安装一个约 **2.3 MB** 的 ZIP 包并填入自己的大模型 API Key，即可在 QGIS 侧边栏内获得**结合当前工程真实图层**的精准操作指导与分步制图方案。
 
@@ -12,6 +14,7 @@
 ## 核心亮点
 
 - **零外部重型依赖，开箱即用**：完全基于 Python 标准库与 QGIS 内置 PyQt 构建，不依赖 `PyTorch`、`LangChain`、`ChromaDB` 或 `openai` SDK，彻底告别高校机房与学生电脑上的环境报错。
+- **中英文界面与提示词自动切换**：自动读取 QGIS 当前界面语言（`locale/userLocale`）——当 QGIS 为中文（`zh_*`）时显示中文界面并加载中文系统提示词，使用其他任意语言时自动切换为英文界面与英文提示词，无需手动设置。
 - **双独立标签页，差异化智能检索**：
   - **💬 独立问答（路线 A：前置路由 + 检索词改写）**：适合做图卡壳时随时查按钮位置、参数含义或报错排查。提问前自动判断是否需要查库（闲聊或纯概念自动跳过），需要时将零基础“大白话”与多轮追问转译为标准 QGIS 术语再检索，响应快且兼容所有模型。
   - **🗺️ 制图方案（路线 B：原生 Function Calling 自主工具调用）**：适合完整专题图与空间分析规划。大模型通过 `search_qgis_kb` 工具自主决定查库时机与次数（最多 3 轮，全流式 SSE 输出，不支持工具调用的模型自动无感降级回路线 A），并按 `整体流程 → 单小节【怎样做 / 验收标准 / 为什么】 → 底部会话记忆` 循序渐进推进。
@@ -90,6 +93,16 @@ python tools/build_kb.py --source D:\path\to\QGIS-AI-RAG-knowledge-base-language
 python tools/build_kb.py --full
 ```
 
+> **关于英文或其他语言用户的知识库说明**：  
+> 内置知识库基于 QGIS 官方中文文档清洗；如果您使用英文或其他语言的 QGIS，建议将知识库替换为英文版（GitHub 上有开源英文版 QGIS 知识库）。  
+> **替换方法**：
+> 1. 准备按 `### ` 分块的英文 Markdown 文档，并放入本地目录（按 `build_kb.py` 约定放置于 `docs_用户手册/`、`docs_培训手册/` 子目录，或按需调整 `tools/build_kb.py` 中的目录映射）；
+> 2. 运行以下命令重建 `qgis_ai_tutor/data/qgis_kb.db`（如需跳过中文章节过滤可附加 `--full`）：
+>    ```powershell
+>    python tools/build_kb.py --source <英文知识库目录>
+>    ```
+> 3. 运行 `python tools/package_zip.py` 重新打包 `dist/qgis_ai_tutor.zip` 并在 QGIS 中重新安装。
+
 ### 3. 一键打包可分发的 QGIS ZIP 安装包
 ```powershell
 python tools/package_zip.py
@@ -149,5 +162,172 @@ python tools/package_zip.py
 
 ## 协议与致谢
 
-- **插件代码**：遵循 [GPL-2.0-or-later](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) 协议（符合 QGIS 官方插件库规范）。
+- **插件代码**：遵循 [GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html) 协议（符合 QGIS 官方插件库规范）。
 - **内置知识库语料**：源自 [yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese](https://github.com/yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese)，遵循 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 协议。
+
+---
+
+<a id="english-readme"></a>
+
+# QGIS AI Tutor (`qgis_ai_tutor`) — English README
+
+A **lightweight, local QGIS AI assistant plugin** designed for GIS beginners, university students, and everyday cartography learners. With zero backend servers and zero third-party Python dependencies, users simply install a ~**2.3 MB** ZIP package and enter their own LLM API key to get accurate, step-by-step QGIS guidance and cartographic workflows tailored to their active QGIS project layers directly inside the QGIS sidebar.
+
+---
+
+## Key Features
+
+- **Zero External Heavy Dependencies, Ready Out of the Box**: Built strictly with the Python standard library and QGIS's bundled PyQt—no `PyTorch`, `LangChain`, `ChromaDB`, or `openai` SDK required, eliminating environment setup errors in university labs and student machines.
+- **Automatic Chinese / English UI & Prompt Switching**: Automatically detects the active QGIS interface language (`locale/userLocale`). Uses Chinese UI and Chinese system prompts when QGIS is set to Chinese (`zh_*`), and automatically switches to English UI and English prompts for all other QGIS languages.
+- **Dual Independent Tabs with Differentiated Smart Retrieval**:
+  - **💬 Independent Q&A (Route A: Pre-routing + Query Rewriting)**: Ideal for quick help when stuck on button locations, parameter meanings, or error troubleshooting. Automatically decides whether KB lookup is needed (skipping small talk or pure conceptual questions), rewrites beginner phrasing and multi-turn follow-ups into standard QGIS terminology before searching, and works reliably across all models.
+  - **🗺️ Cartography Plan (Route B: Native Function Calling)**: Designed for end-to-end thematic mapping and spatial analysis workflows. The LLM autonomously decides when and how to call the `search_qgis_kb` tool (up to 3 rounds with full streaming SSE output; models without tool-calling support gracefully fall back to Route A), progressing step by step via `Overall Workflow → Single Section [How to Do / Acceptance Criteria / Why] → Session Memory`.
+- **Automatic Read-Only QGIS Project Context Awareness**: Automatically collects the QGIS version, UI language, project CRS, currently selected layer, and loaded layers (name, geometry type, CRS, field names, and feature count). Click **`Preview`** anytime to inspect what is sent; strictly read-only—the plugin teaches users how to operate QGIS rather than mutating projects on their behalf.
+- **Built-in High-SNR Local Knowledge Base (998 Chunks)**:
+  - Sourced from [yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese](https://github.com/yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese) and filtered to focus on core GUI workflows (removing niche chapters and pure reference/script noise);
+  - Augmented with quick-reference guides for **QGIS 3.44 Processing Toolbox paths** (marking third-party plugins such as `QuickOSM` and `Shape tools`) and common practical GIS recipes (XYZ/Tianditu basemaps, CGCS2000 EPSG codes, Shapefile GBK encoding issues, Excel attribute joins, NDVI, and multi-criteria site selection);
+  - Pre-compiled offline into a single SQLite FTS5 database (`qgis_kb.db`) for millisecond-level local retrieval.
+- **Beginner-Friendly UX**:
+  - Built-in presets for DeepSeek, SiliconFlow, Alibaba Cloud Bailian (Qwen), Zhipu GLM, Kimi, OpenAI, local Ollama, and custom OpenAI-compatible endpoints, with one-click **`Test Connection`**;
+  - Supports **`Ctrl+V` screenshot paste** directly into the input box or clicking **`📎 Image`** to attach reference maps / error screenshots (with helpful reminders for text-only models);
+  - Circular **`!`** info buttons beside settings explain each parameter on hover or click;
+  - Conversation context is preserved by default until explicitly cleared.
+
+---
+
+## Architecture & Retrieval Pipeline
+
+```mermaid
+flowchart TD
+    UI["QGIS Sidebar DockWidget<br/>💬 Independent Q&A ｜ 🗺️ Cartography Plan"] --> CTX["QGIS Project Context Collector (Read-Only)<br/>Version / Project CRS / Layers / Fields"]
+    UI --> WORKER["QThread Async Streaming Pipeline"]
+
+    subgraph KB["Local Zero-Dependency KB (sqlite3 + FTS5)"]
+        DB[("qgis_kb.db<br/>998 Filtered + Supplemental Chunks")]
+    end
+
+    WORKER -->|"Independent Q&A (Route A)<br/>Pre-routing (NONE skips) + Term Rewriting"| DB
+    WORKER <-->|"Cartography Plan (Route B)<br/>Function Calling Multi-Round Search"| DB
+    CTX --> WORKER
+    WORKER <-->|"OpenAI-Compatible SSE Streaming API<br/>(Text + Reasoning + Base64 Images)"| API["User's Chosen LLM API"]
+```
+
+---
+
+## Quick Installation & API Setup
+
+### 1. Install the Plugin
+1. Download or obtain the packaged [`dist/qgis_ai_tutor.zip`](dist/qgis_ai_tutor.zip).
+2. Open **QGIS 3.44 LTR** (compatible with QGIS 3.28+).
+3. Go to the top menu: `Plugins` → `Manage and Install Plugins...` → switch to **`Install from ZIP`** on the left.
+4. Select `qgis_ai_tutor.zip`, click **`Install Plugin`**, and verify that it is enabled in the installed plugins list.
+5. Click the **green star icon** on the toolbar (or go to `Plugins → QGIS AI Tutor`) to open the sidebar panel on the right.
+
+> **Upgrade / Reinstall Tip**: When overwriting an existing installation with a newer ZIP, **restart QGIS once** to clear cached Python modules.
+
+### 2. Configure Your API Key
+1. Click **`⚙ API Settings`** in the top-right corner of the plugin panel.
+2. Choose your platform under **`Provider Preset`** (e.g., DeepSeek, SiliconFlow, Alibaba Cloud Bailian, Zhipu, Kimi, OpenAI, local Ollama, etc.) to auto-fill the `API Base URL` and recommended model name.
+3. Paste your own **`API Key`** (stored strictly in local QGIS settings—never written to project files or uploaded to third parties).
+4. Click **`Test Connection`** to verify connectivity, then click **`Save Settings`** and start asking questions.
+
+---
+
+## Customization & Developer Guide
+
+### 1. Customizing System Prompts (Hot-Reload Supported)
+The two main system prompts are stored in plain text files and can be edited with any text editor:
+- Independent Q&A prompt: [`qgis_ai_tutor/prompts/qa.txt`](qgis_ai_tutor/prompts/qa.txt)
+- Cartography Plan prompt: [`qgis_ai_tutor/prompts/cartography.txt`](qgis_ai_tutor/prompts/cartography.txt)
+
+- **Local testing**: Edit `prompts/*.txt` directly inside your installed QGIS plugin directory (on Windows, typically `C:\Users\<Username>\AppData\Roaming\QGIS\QGIS3\profiles\default\python\plugins\qgis_ai_tutor\prompts\`). **No repackaging or QGIS restart is needed**—changes take effect on the very next message.
+- **Distribution**: Sync your updated prompt files back to `qgis_ai_tutor/prompts/` in this repository and repackage the ZIP.
+
+### 2. Knowledge Base Note & Replacing with an English Knowledge Base
+> **Important Note for English / Non-Chinese QGIS Users**:  
+> The built-in knowledge base (`qgis_ai_tutor/data/qgis_kb.db`) is cleaned and compiled from the official **Chinese** QGIS documentation. If you use QGIS in **English or another language**, it is recommended to replace the knowledge base with an **English version** (open-source English QGIS knowledge bases are available on GitHub).
+
+**How to replace the knowledge base with an English version:**
+1. Prepare English Markdown documents chunked by level-3 headings (`### `), optionally with a metadata line on the first line under each heading, and place them in a local directory (matching the `docs_用户手册/` and `docs_培训手册/` subdirectories expected by `tools/build_kb.py`, or update the folder mapping in `tools/build_kb.py` as needed).
+2. Rebuild `qgis_ai_tutor/data/qgis_kb.db` from your local English knowledge base directory (append `--full` if you want to skip the default Chinese chapter filters):
+   ```powershell
+   python tools/build_kb.py --source <path-to-english-kb-dir>
+   ```
+3. Repackage the distributable plugin ZIP and reinstall it in QGIS:
+   ```powershell
+   python tools/package_zip.py
+   ```
+
+**Other KB build commands (default Chinese corpus + local supplements in [`docs_补充/`](docs_补充/)):**
+```powershell
+# Download the default Chinese KB from GitHub (with core UI filtering) and merge docs_补充/*.md
+python tools/build_kb.py
+
+# Build from a locally cloned repository:
+python tools/build_kb.py --source D:\path\to\QGIS-AI-RAG-knowledge-base-language_chinese
+
+# Build the full unfiltered version:
+python tools/build_kb.py --full
+```
+
+### 3. One-Click Packaging for Distribution
+```powershell
+python tools/package_zip.py
+```
+This outputs `dist/qgis_ai_tutor.zip` (automatically excluding `__pycache__`, `.pyc`, and other temporary files, conforming to the official QGIS plugin package structure).
+
+---
+
+## Directory Structure
+
+```text
+.
+├── README.md
+├── docs_补充/                           # Local high-value supplemental docs (auto-merged into KB)
+│   ├── 01_处理工具箱路径速查.md          # QGIS 3.44 Processing Toolbox paths & plugin annotations
+│   └── 02_中国高校GIS实战高频速查.md     # XYZ/Tianditu, CGCS2000, GBK encoding, Excel join, NDVI/site selection
+├── qgis_ai_tutor/                       # Main QGIS plugin package (zipped for installation)
+│   ├── __init__.py                      # classFactory entry point
+│   ├── metadata.txt                     # QGIS plugin metadata (3.28–3.99 / Qt6 compatible)
+│   ├── plugin.py                        # Toolbar, menu, and DockWidget lifecycle management
+│   ├── icon.png                         # Plugin icon
+│   ├── prompts/                         # Two independent system prompt files
+│   │   ├── qa.txt                       # Independent Q&A prompt
+│   │   └── cartography.txt              # Cartography Plan prompt
+│   ├── core/                            # Core logic modules
+│   │   ├── config.py                    # Provider presets and QSettings persistence
+│   │   ├── context_collector.py         # Read-only QGIS project/layer context collector
+│   │   ├── tokenizer.py                 # Pure-Python CJK/English tokenizer & GIS synonyms
+│   │   ├── kb_search.py                 # SQLite FTS5 search engine (field weights & thresholds)
+│   │   └── llm_client.py                # Async streaming client (Route A rewriting + Route B tools)
+│   ├── ui/                              # PyQt UI modules
+│   │   ├── dock_widget.py               # Sidebar container, context preview, and dual tabs
+│   │   ├── chat_tab.py                  # Chat bubbles, streaming status, screenshot paste/upload
+│   │   ├── settings_dialog.py           # API configuration, connection test, and "!" info popups
+│   │   └── markdown_renderer.py         # Zero-dependency Markdown-to-HTML renderer
+│   └── data/
+│       └── qgis_kb.db                   # Pre-compiled SQLite FTS5 knowledge base index
+└── tools/                               # Developer scripts (not included in user ZIP)
+    ├── build_kb.py                      # Fetch KB + merge supplemental docs into SQLite FTS5 DB
+    └── package_zip.py                   # Package dist/qgis_ai_tutor.zip
+```
+
+---
+
+## FAQ
+
+- **Q: Why does sending a reference map or error screenshot sometimes say the model doesn't support images?**  
+  A: Some text-only models (such as DeepSeek's official `deepseek-chat` / `deepseek-reasoner`) do not accept image inputs. When you need to send images, switch to a vision-capable model in Settings (e.g., `qwen-vl-max`, `glm-4v-flash`, a SiliconFlow `VL` model, or `gpt-4o`).
+- **Q: Why is there no "Temperature" option in Settings?**  
+  A: Many newer flagship and reasoning models no longer accept a custom `temperature` parameter (passing it can cause HTTP 400 errors). The plugin omits it by default so each model uses its official default configuration for maximum compatibility and stability.
+- **Q: Is it normal for complex cartography tasks to take a while?**  
+  A: Yes. "Cartography Plan" mode uses streaming autonomous tool calling (which may perform 1–3 rounds of KB retrieval plus deep reasoning). The timeout limit is set to 240 seconds, and the UI streams each search step and reasoning progress in real time. You can click "Stop" at any time to interrupt.
+- **Q: Are my API Key and QGIS data safe?**  
+  A: Your API key is stored only in your local QGIS configuration. Project context collection only reads metadata (layer names, CRS, field names, and feature counts) and never uploads your raw `.shp` / `.tif` data files.
+
+---
+
+## License & Acknowledgments
+
+- **Plugin Code**: Licensed under [GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html) (compliant with the official QGIS plugin repository guidelines).
+- **Built-in Knowledge Base Corpus**: Sourced from [yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese](https://github.com/yuusuki/QGIS-AI-RAG-knowledge-base-language_chinese) under the [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) license.
