@@ -14,6 +14,7 @@ import mimetypes        # Python 标准库：根据文件后缀猜测图片格�
 import re               # Python 标准库：正则表达式，用来清洗模型返回的路由标识（如 NONE）
 import ssl              # Python 标准库：HTTPS 加密连接证书上下文
 import urllib.error     # Python 标准库：捕获网络断连或 HTTP 400/401/500 等报错
+import urllib.parse     # Python 标准库：解析和校验 URL 协议，仅放行 http/https
 import urllib.request   # Python 标准库：直接发送 HTTP/HTTPS 网络请求（替代第三方 requests/openai 库）
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -163,23 +164,31 @@ def build_user_message(text: str, image_data_urls: Optional[List[str]] = None) -
     return {"role": "user", "content": content_parts}
 
 
+def _validate_http_url(url: str) -> str:
+    """严格校验请求地址，仅允许 http/https 协议，防止意外打开 file:// 等本地协议。"""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Unsupported or invalid API URL scheme: {parsed.scheme!r}")
+    return url
+
+
 def _extract_http_error_detail(err: urllib.error.HTTPError) -> str:
     try:
         body = err.read().decode("utf-8", errors="replace").strip()
-        if body:
-            try:
-                parsed = json.loads(body)
-                if isinstance(parsed, dict) and "error" in parsed:
-                    e = parsed["error"]
-                    if isinstance(e, dict):
-                        return e.get("message") or body
-                    return str(e)
-            except Exception:
-                pass
-            return body[:400]
-    except Exception:
-        pass
-    return str(err)
+    except OSError:
+        return str(err)
+    if not body:
+        return str(err)
+    try:
+        parsed = json.loads(body)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return body[:400]
+    if isinstance(parsed, dict) and "error" in parsed:
+        e = parsed["error"]
+        if isinstance(e, dict):
+            return e.get("message") or body[:400]
+        return str(e)
+    return body[:400]
 
 
 def _post_json(
@@ -188,14 +197,15 @@ def _post_json(
     payload: Dict[str, Any],
     timeout_sec: int,
 ) -> Dict[str, Any]:
+    safe_url = _validate_http_url(endpoint)
     req = urllib.request.Request(
-        endpoint,
+        safe_url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers=headers,
         method="POST",
     )
     ctx = ssl.create_default_context()
-    with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:
+    with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:  # nosec B310
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw)
 
@@ -443,9 +453,10 @@ class LLMStreamWorker(QThread):
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
+        safe_url = _validate_http_url(endpoint)
         headers = _build_headers(self.settings, accept="text/event-stream")
         req = urllib.request.Request(
-            endpoint,
+            safe_url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers=headers,
             method="POST",
@@ -458,7 +469,7 @@ class LLMStreamWorker(QThread):
 
         with urllib.request.urlopen(
             req, timeout=self.settings.timeout_sec, context=ctx
-        ) as resp:
+        ) as resp:  # nosec B310
             content_type = (resp.headers.get("Content-Type") or "").lower()
 
             # Fallback if server ignored stream=True and returned plain JSON
@@ -543,7 +554,8 @@ class LLMStreamWorker(QThread):
             True  if the turn was completely handled (answered, stopped, or hard auth/net error).
             False if the API rejected `tools` (HTTP 400/404/422/501) so caller falls back to Route A.
         """
-        assert self.searcher is not None
+        if self.searcher is None:
+            return False
         messages = self._assemble_messages(kb_chunks=None)
 
         collected_chunks: List[KBChunk] = []

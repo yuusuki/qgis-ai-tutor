@@ -5,7 +5,8 @@
 实时读取磁盘上的提示词文件、启动后台线程发请求并流式刷新界面。
 """
 
-import html  # Python 标准库：转义特殊符号，防止用户提问里的 < > 破坏气泡 HTML
+import html     # Python 标准库：转义特殊符号，防止用户提问里的 < > 破坏气泡 HTML
+import logging  # Python 标准库：记录提示词读取失败等异常日志
 from dataclasses import dataclass, field  # Python 标准库：定义图片附件和单条聊天记录的数据结构
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -246,8 +247,10 @@ class ChatTab(QWidget):
                     text = path.read_text(encoding="utf-8").strip()
                     if text:
                         return text
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logging.getLogger(__name__).warning(
+                        "Failed to read prompt file %s: %s", path, exc
+                    )
         return tr("你是一位专业的 QGIS 中文教学与制图助手，请清晰分步回答用户问题。")
 
     # ------------------------------------------------------------------
