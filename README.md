@@ -6,6 +6,8 @@
 [![KB License: CC BY-SA 4.0](https://img.shields.io/badge/KB%20License-CC%20BY--SA%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-sa/4.0/)
 
 > **English Version:** The English README is located below the Chinese version — [Jump to English README](#english-readme).
+>
+> 💡 **项目缘起**：前身为 Dify 智能体，感谢 Gemini 能帮我将其做成插件。
 
 一款专为高校 GIS 零基础学生与日常制图学习者打造的 **本地轻量 QGIS AI 助手插件**。无需自建后端服务器、无需折腾任何 Python 第三方依赖，学生只需安装一个约 **2.3 MB** 的 ZIP 包并填入自己的大模型 API Key，即可在 QGIS 侧边栏内获得**结合当前工程真实图层**的精准操作指导与分步制图方案。
 
@@ -170,6 +172,8 @@ python tools/package_zip.py
 <a id="english-readme"></a>
 
 # QGIS AI Tutor (`qgis_ai_tutor`) — English README
+
+> 💡 **Origin:** Previously built as a Dify AI agent — special thanks to Gemini for helping turn it into a QGIS plugin.
 
 A **lightweight, local QGIS AI assistant plugin** designed for GIS beginners, university students, and everyday cartography learners. With zero backend servers and zero third-party Python dependencies, users simply install a ~**2.3 MB** ZIP package and enter their own LLM API key to get accurate, step-by-step QGIS guidance and cartographic workflows tailored to their active QGIS project layers directly inside the QGIS sidebar.
 

@@ -1,8 +1,8 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <plugins>
-  <pyqgis_plugin name="QGIS AI 教学助手" version="0.2.0">
-    <description><![CDATA[面向零基础 GIS 学生的本地轻量 AI 问答与制图方案规划插件，支持中英文自动切换并内置 QGIS 中文知识库。]]></description>
-    <about><![CDATA[QGIS AI 教学助手（QGIS AI Tutor）是一款零外部重型依赖的本地轻量 QGIS 插件。支持接入用户自己的 OpenAI 兼容大模型 API Key（如 DeepSeek、硅基流动、通义千问、智谱、OpenAI、Ollama 等），根据 QGIS 界面语言自动切换中/英文界面与提示词，提供“独立问答 / 制图方案”两个独立标签页，自动只读采集当前 QGIS 工程上下文（图层、坐标系、字段），支持截图粘贴/上传与思考过程折叠，并内置基于 SQLite FTS5 的 QGIS 中文知识库。]]></about>
+  <pyqgis_plugin name="QGIS AI Tutor (QGIS AI 教学助手)" version="0.2.0">
+    <description><![CDATA[Lightweight local AI Q&A and step-by-step cartography planning assistant for QGIS with zero external dependencies, automatic EN/ZH UI switching, and a built-in SQLite FTS5 knowledge base. 面向零基础 GIS 学生的本地轻量 AI 问答与制图方案规划插件。]]></description>
+    <about><![CDATA[QGIS AI Tutor (QGIS AI 教学助手) is a zero-dependency, lightweight local AI assistant plugin for QGIS (3.28–3.99 / 3.44 LTR). Supports OpenAI-compatible API keys, automatic Chinese/English UI & prompt switching, dual independent tabs (Quick Q&A & Cartography Plan), read-only project context awareness, screenshot paste/upload, collapsible reasoning view, and a bundled SQLite FTS5 knowledge base.]]></about>
     <version>0.2.0</version>
     <qgis_minimum_version>3.28</qgis_minimum_version>
     <qgis_maximum_version>3.99</qgis_maximum_version>
