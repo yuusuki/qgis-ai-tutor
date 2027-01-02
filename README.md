@@ -117,19 +117,25 @@ python tools/package_zip.py
 
 ```text
 .
-├── README.md
+├── LICENSE                              # GNU GPLv3 开源协议
+├── README.md                            # 中英双语说明文档
+├── plugins.xml                          # QGIS 自定义插件源清单
 ├── docs_补充/                           # 本地高价值补充语料（自动并入知识库索引）
-│   ├── 01_处理工具箱路径速查.md          # QGIS 3.44 处理工具箱中文路径、白话用途与插件标注
-│   └── 02_中国高校GIS实战高频速查.md     # 天地图/XYZ、CGCS2000、GBK乱码、Excel连接、NDVI/选址
+│   ├── 补充01_处理工具箱路径速查.md       # QGIS 3.44 处理工具箱中文路径、白话用途与插件标注
+│   └── 补充02_中国高校GIS实战高频速查.md  # 天地图/XYZ、CGCS2000、GBK乱码、Excel连接、NDVI/选址
 ├── qgis_ai_tutor/                       # QGIS 插件主包（打包为 ZIP 即可安装）
+│   ├── LICENSE                          # GNU GPLv3 协议文件
 │   ├── __init__.py                      # classFactory 入口
 │   ├── metadata.txt                     # QGIS 插件元数据（适配 3.28~3.99 / Qt6）
 │   ├── plugin.py                        # 工具栏、菜单与 Dock 生命周期管理
 │   ├── icon.png                         # 插件图标
-│   ├── prompts/                         # 两套独立系统提示词
-│   │   ├── qa.txt                       # 独立问答提示词
-│   │   └── cartography.txt              # 制图方案提示词
+│   ├── prompts/                         # 中英文独立系统提示词
+│   │   ├── qa.txt                       # 独立问答提示词（中文）
+│   │   ├── qa_en.txt                    # 独立问答提示词（英文）
+│   │   ├── cartography.txt              # 制图方案提示词（中文）
+│   │   └── cartography_en.txt           # 制图方案提示词（英文）
 │   ├── core/                            # 核心业务模块
+│   │   ├── i18n.py                      # 纯 Python 中英文自动国际化模块
 │   │   ├── config.py                    # 服务商预设与 QSettings 持久化
 │   │   ├── context_collector.py         # QGIS 工程/图层上下文只读采集器
 │   │   ├── tokenizer.py                 # 纯 Python 中英文分词与 GIS 等价同义词
@@ -137,7 +143,7 @@ python tools/package_zip.py
 │   │   └── llm_client.py                # 异步流式客户端（路线 A 路由改写 + 路线 B 工具调用）
 │   ├── ui/                              # PyQt 界面模块
 │   │   ├── dock_widget.py               # 侧边栏主容器、上下文预览与双标签页
-│   │   ├── chat_tab.py                  # 对话气泡渲染、流式进度提示、截图粘贴与上传
+│   │   ├── chat_tab.py                  # 对话气泡渲染、思考折叠、流式进度提示、截图粘贴与上传
 │   │   ├── settings_dialog.py           # API 配置、测试连接与「!」悬停说明弹窗
 │   │   └── markdown_renderer.py         # 零依赖 Markdown 转 HTML 渲染器
 │   └── data/
@@ -286,19 +292,25 @@ This outputs `dist/qgis_ai_tutor.zip` (automatically excluding `__pycache__`, `.
 
 ```text
 .
-├── README.md
+├── LICENSE                              # GNU GPLv3 License
+├── README.md                            # Bilingual README (Chinese + English)
+├── plugins.xml                          # Custom QGIS plugin repository manifest
 ├── docs_补充/                           # Local high-value supplemental docs (auto-merged into KB)
-│   ├── 01_处理工具箱路径速查.md          # QGIS 3.44 Processing Toolbox paths & plugin annotations
-│   └── 02_中国高校GIS实战高频速查.md     # XYZ/Tianditu, CGCS2000, GBK encoding, Excel join, NDVI/site selection
+│   ├── 补充01_处理工具箱路径速查.md       # QGIS 3.44 Processing Toolbox paths & plugin annotations
+│   └── 补充02_中国高校GIS实战高频速查.md  # XYZ/Tianditu, CGCS2000, GBK encoding, Excel join, NDVI/site selection
 ├── qgis_ai_tutor/                       # Main QGIS plugin package (zipped for installation)
+│   ├── LICENSE                          # GNU GPLv3 License
 │   ├── __init__.py                      # classFactory entry point
 │   ├── metadata.txt                     # QGIS plugin metadata (3.28–3.99 / Qt6 compatible)
 │   ├── plugin.py                        # Toolbar, menu, and DockWidget lifecycle management
 │   ├── icon.png                         # Plugin icon
-│   ├── prompts/                         # Two independent system prompt files
-│   │   ├── qa.txt                       # Independent Q&A prompt
-│   │   └── cartography.txt              # Cartography Plan prompt
+│   ├── prompts/                         # Bilingual independent system prompt files
+│   │   ├── qa.txt                       # Independent Q&A prompt (Chinese)
+│   │   ├── qa_en.txt                    # Independent Q&A prompt (English)
+│   │   ├── cartography.txt              # Cartography Plan prompt (Chinese)
+│   │   └── cartography_en.txt           # Cartography Plan prompt (English)
 │   ├── core/                            # Core logic modules
+│   │   ├── i18n.py                      # Pure-Python automatic EN/ZH internationalization
 │   │   ├── config.py                    # Provider presets and QSettings persistence
 │   │   ├── context_collector.py         # Read-only QGIS project/layer context collector
 │   │   ├── tokenizer.py                 # Pure-Python CJK/English tokenizer & GIS synonyms
@@ -306,7 +318,7 @@ This outputs `dist/qgis_ai_tutor.zip` (automatically excluding `__pycache__`, `.
 │   │   └── llm_client.py                # Async streaming client (Route A rewriting + Route B tools)
 │   ├── ui/                              # PyQt UI modules
 │   │   ├── dock_widget.py               # Sidebar container, context preview, and dual tabs
-│   │   ├── chat_tab.py                  # Chat bubbles, streaming status, screenshot paste/upload
+│   │   ├── chat_tab.py                  # Chat bubbles, collapsible reasoning, streaming, screenshots
 │   │   ├── settings_dialog.py           # API configuration, connection test, and "!" info popups
 │   │   └── markdown_renderer.py         # Zero-dependency Markdown-to-HTML renderer
 │   └── data/

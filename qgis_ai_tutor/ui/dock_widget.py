@@ -116,6 +116,7 @@ class QgisAiTutorDockWidget(QDockWidget):
 
         # --- Status Strip ---
         self.status_label = QLabel("")
+        self.status_label.setTextFormat(Qt.PlainText)
         self.status_label.setStyleSheet(
             "font-size:12px;color:#57606a;padding:3px 5px;"
             "background:#f6f8fa;border-radius:4px;"
@@ -176,11 +177,13 @@ class QgisAiTutorDockWidget(QDockWidget):
     def _on_preview_context(self) -> None:
         ctx = collect_qgis_context(self.iface)
         dlg = _ContextPreviewDialog(ctx, self)
-        dlg.exec_()
+        exec_fn = getattr(dlg, "exec", None) or dlg.exec_
+        exec_fn()
 
     def open_settings_dialog(self) -> None:
         dlg = SettingsDialog(self)
-        if dlg.exec_() == QDialog.Accepted:
+        exec_fn = getattr(dlg, "exec", None) or dlg.exec_
+        if exec_fn() == QDialog.Accepted:
             self._settings = dlg.get_settings()
             self._settings.include_qgis_context = self.ctx_check.isChecked()
             self._refresh_status_bar()

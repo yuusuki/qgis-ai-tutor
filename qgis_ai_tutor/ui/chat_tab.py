@@ -11,8 +11,8 @@ from dataclasses import dataclass, field  # Python 标准库：定义图片附�
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-# qgis.PyQt.QtCore：内存缓冲区（把图片转成字节流）、URL 链接解析、信号与对齐常量
-from qgis.PyQt.QtCore import QBuffer, QIODevice, Qt, QUrl, pyqtSignal
+# qgis.PyQt.QtCore：内存缓冲区（把图片转成字节流）、定时器（流式刷新节流）、URL 解析与信号
+from qgis.PyQt.QtCore import QBuffer, QIODevice, Qt, QTimer, QUrl, pyqtSignal
 # qgis.PyQt.QtGui：处理图片对象（QImage/QPixmap）、键盘事件和调用系统浏览器打开外链
 from qgis.PyQt.QtGui import QDesktopServices, QImage, QKeyEvent, QPixmap
 # qgis.PyQt.QtWidgets：文件选择弹窗、消息提示框、多行输入框、富文本浏览框和布局控件
@@ -42,6 +42,18 @@ from ..core.llm_client import (
 from .markdown_renderer import markdown_to_html
 
 
+# 卸载插件时若仍有后台线程阻塞在网络请求里，先将其从父控件剥离并暂存在此集合中，
+# 等线程自然结束后自动释放，防止 Qt C++ 报 "QThread: Destroyed while thread is still running" 闪退。
+_ORPHAN_WORKERS: set = set()
+MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024  # 20 MB
+
+
+def _exec_dialog(dialog) -> int:
+    """兼容 PyQt5 与 PyQt6 的模态弹窗执行方式（PyQt6 已移除 exec_）。"""
+    exec_fn = getattr(dialog, "exec", None) or dialog.exec_
+    return exec_fn()
+
+
 @dataclass
 class AttachedImage:
     """暂存在内存中的待发送图片（包含文件名、Base64 数据地址和界面显示用的小缩略图）。"""
@@ -64,6 +76,8 @@ class ChatEntry:
     reasoning_expanded: bool = True       # 思考中默认展开，正文开始输出后自动收起
     reasoning_user_toggled: bool = False  # 记录用户是否手动点过展开/收起
     status_text: str = ""
+    _cached_html: str = ""                # 已完成消息的 HTML 渲染缓存，避免流式输出时重复解析历史
+    _cached_sig: tuple = ()
 
 
 class ChatInputEdit(QPlainTextEdit):
@@ -143,6 +157,12 @@ class ChatTab(QWidget):
         self._worker: Optional[LLMStreamWorker] = None
         self._streaming_entry: Optional[ChatEntry] = None
         self._paste_counter = 0
+
+        # 流式渲染节流定时器（每 50ms 最多重绘一次，消除逐 Token 全量重排造成的界面卡顿）
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(50)
+        self._render_timer.timeout.connect(lambda: self._render_transcript(scroll_bottom=True))
 
         self._build_ui(placeholder_text)
         self._render_transcript()
@@ -269,10 +289,21 @@ class ChatTab(QWidget):
         for path_str in files:
             if len(self._attachments) >= 3:
                 break
+            img_path = Path(path_str)
+            try:
+                if img_path.stat().st_size > MAX_IMAGE_FILE_BYTES:
+                    QMessageBox.warning(
+                        self,
+                        tr("提示"),
+                        tr("图片文件过大（超过 20 MB），请先压缩或截屏后再上传。"),
+                    )
+                    continue
+            except OSError:
+                continue
             img = QImage(path_str)
             if img.isNull():
                 continue
-            self._add_qimage_attachment(img, Path(path_str).name)
+            self._add_qimage_attachment(img, img_path.name)
 
     def _on_image_pasted(self, image: QImage) -> None:
         if len(self._attachments) >= 3:
@@ -410,7 +441,7 @@ class ChatTab(QWidget):
             btn_strip = box.addButton(tr("移除图片仅发文字"), QMessageBox.AcceptRole)
             btn_force = box.addButton(tr("仍然尝试发送"), QMessageBox.DestructiveRole)
             box.addButton(tr("取消"), QMessageBox.RejectRole)
-            box.exec_()
+            _exec_dialog(box)
 
             clicked = box.clickedButton()
             if clicked == btn_switch:
@@ -476,11 +507,29 @@ class ChatTab(QWidget):
         )
         self._worker.status_changed.connect(self._on_status_changed)
         self._worker.kb_ready.connect(self._on_kb_ready)
+        self._worker.stream_reset.connect(self._on_stream_reset)
         self._worker.chunk_received.connect(self._on_chunk_received)
         self._worker.reasoning_received.connect(self._on_reasoning_received)
         self._worker.finished_ok.connect(self._on_stream_finished)
         self._worker.error_occurred.connect(self._on_stream_error)
+        self._worker.finished.connect(self._on_worker_thread_done)
         self._worker.start()
+
+    def _schedule_render(self) -> None:
+        if not self._render_timer.isActive():
+            self._render_timer.start()
+
+    def _on_stream_reset(self) -> None:
+        """路线 B 第 1 轮异常降级回路线 A 前清空已吐出的残缺文本，防止气泡内容重复污染。"""
+        if self._streaming_entry is None:
+            return
+        self._streaming_entry.text = ""
+        self._streaming_entry.reasoning = ""
+        self._streaming_entry.reasoning_expanded = True
+        self._streaming_entry.reasoning_user_toggled = False
+        self._streaming_entry._cached_html = ""
+        self._streaming_entry._cached_sig = ()
+        self._render_transcript(scroll_bottom=True)
 
     def _on_status_changed(self, status_text: str) -> None:
         if self._streaming_entry is None:
@@ -507,15 +556,23 @@ class ChatTab(QWidget):
         ):
             self._streaming_entry.reasoning_expanded = False
         self._streaming_entry.text += token
-        self._render_transcript(scroll_bottom=True)
+        self._schedule_render()
 
     def _on_reasoning_received(self, token: str) -> None:
         if self._streaming_entry is None:
             return
         self._streaming_entry.reasoning += token
-        self._render_transcript(scroll_bottom=True)
+        self._schedule_render()
+
+    def _on_worker_thread_done(self) -> None:
+        worker = self.sender()
+        if worker is self._worker:
+            self._worker = None
+        if worker is not None:
+            worker.deleteLater()
 
     def _on_stream_finished(self, full_text: str) -> None:
+        self._render_timer.stop()
         if self._streaming_entry is not None:
             self._streaming_entry.status_text = ""
             if full_text and not self._streaming_entry.text:
@@ -532,6 +589,7 @@ class ChatTab(QWidget):
         self._render_transcript(scroll_bottom=True)
 
     def _on_stream_error(self, err_msg: str) -> None:
+        self._render_timer.stop()
         if self._streaming_entry is not None:
             self._streaming_entry.status_text = ""
             if self._streaming_entry.text.strip():
@@ -551,10 +609,44 @@ class ChatTab(QWidget):
         self._render_transcript()
 
     def stop_worker(self) -> None:
-        """Safely stop background thread when plugin unloads."""
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.request_stop()
-            self._worker.wait(1500)
+        """卸载插件时安全停止后台线程；若仍在阻塞网络 I/O，则剥离父对象交由 finished 自清理，避免 Qt 崩溃。"""
+        self._render_timer.stop()
+        worker = self._worker
+        if worker is None:
+            return
+        self._worker = None
+        if worker.isRunning():
+            worker.request_stop()
+            if worker.wait(1000):
+                worker.deleteLater()
+                return
+            # 仍在阻塞等待网络返回：断开指向即将销毁界面的信号，剥离父对象，结束后自动回收
+            for sig in (
+                worker.status_changed,
+                worker.kb_ready,
+                worker.stream_reset,
+                worker.chunk_received,
+                worker.reasoning_received,
+                worker.finished_ok,
+                worker.error_occurred,
+                worker.finished,
+            ):
+                try:
+                    sig.disconnect()
+                except (TypeError, RuntimeError):
+                    continue
+            worker.setParent(None)
+            _ORPHAN_WORKERS.add(worker)
+
+            def _cleanup_orphan(w=worker) -> None:
+                _ORPHAN_WORKERS.discard(w)
+                w.deleteLater()
+
+            worker.finished.connect(_cleanup_orphan)
+            if not worker.isRunning():
+                _cleanup_orphan()
+        else:
+            worker.deleteLater()
 
     def _on_anchor_clicked(self, url: QUrl) -> None:
         """拦截聊天区链接点击：内部 qgistutor://toggle-reasoning/<idx> 用于展开/收起思考过程，其余外链交给系统浏览器。"""
@@ -600,115 +692,36 @@ class ChatTab(QWidget):
 
         zh = is_chinese_locale()
         for idx, entry in enumerate(self._entries):
-            if entry.role == "user":
-                img_note = ""
-                if entry.image_names:
-                    sep = "、" if zh else ", "
-                    names = sep.join(html.escape(n) for n in entry.image_names)
-                    img_note = (
-                        "<div style='font-size:12px;color:#0969da;margin-bottom:4px;'>"
-                        f"{tr('🖼️ 已附带图片：{names}', names=names)}</div>"
-                    )
-                escaped = html.escape(entry.text).replace("\n", "<br/>")
-                blocks.append(
-                    "<div style='background:#e8f0fe;border:1px solid #d2e3fc;"
-                    "border-radius:8px;padding:8px 10px;margin:8px 0 6px 18px;'>"
-                    f"<div style='font-size:12px;font-weight:bold;color:#174ea6;margin-bottom:3px;'>{html.escape(tr('你'))}</div>"
-                    f"{img_note}"
-                    f"<div style='line-height:1.5;'>{escaped}</div>"
-                    "</div>"
+            is_live = entry is self._streaming_entry
+            if not is_live:
+                sig = (
+                    idx,
+                    entry.role,
+                    entry.text,
+                    entry.reasoning,
+                    entry.reasoning_expanded,
+                    entry.rewritten_query,
+                    len(entry.kb_chunks),
+                    zh,
                 )
-            elif entry.role == "system_notice":
-                escaped = html.escape(entry.text).replace("\n", "<br/>")
-                blocks.append(
-                    "<div style='background:#ffebe9;border:1px solid #ff8182;"
-                    "border-radius:6px;padding:8px 10px;margin:6px 0;color:#82071e;'>"
-                    f"{escaped}</div>"
+                if entry._cached_html and entry._cached_sig == sig:
+                    blocks.append(entry._cached_html)
+                    continue
+
+            block_html = self._render_single_entry(idx, entry, zh)
+            if not is_live:
+                entry._cached_html = block_html
+                entry._cached_sig = (
+                    idx,
+                    entry.role,
+                    entry.text,
+                    entry.reasoning,
+                    entry.reasoning_expanded,
+                    entry.rewritten_query,
+                    len(entry.kb_chunks),
+                    zh,
                 )
-            else:
-                # Assistant bubble
-                kb_html = ""
-                if entry.kb_chunks or entry.rewritten_query:
-                    meta_lines = []
-                    if entry.rewritten_query:
-                        if entry.rewritten_query == tr("模型判断无需检索知识库"):
-                            meta_lines.append(
-                                tr("🔍 检索决策：{decision}", decision=html.escape(entry.rewritten_query))
-                            )
-                        elif entry.rewritten_query.startswith(tr("自主检索：")):
-                            meta_lines.append(f"🔍 {html.escape(entry.rewritten_query)}")
-                        else:
-                            meta_lines.append(
-                                tr("🔍 检索词：{query}", query=html.escape(entry.rewritten_query))
-                            )
-                    if entry.kb_chunks:
-                        ref_items = []
-                        for c in entry.kb_chunks[:5]:
-                            ref_items.append(f"[{c.source_label}] {html.escape(c.section_path)}")
-                        more = (
-                            tr(" 等 {count} 条", count=len(entry.kb_chunks))
-                            if len(entry.kb_chunks) > 5
-                            else ""
-                        )
-                        ref_sep = " ｜ " if zh else " | "
-                        meta_lines.append(
-                            tr("📚 参考知识库：{refs}{more}", refs=ref_sep.join(ref_items), more=more)
-                        )
-                    kb_html = (
-                        "<div style='font-size:12px;color:#57606a;background:#f6f8fa;"
-                        "border-radius:4px;padding:4px 6px;margin-bottom:6px;line-height:1.45;'>"
-                        + "<br/>".join(meta_lines)
-                        + "</div>"
-                    )
-
-                reasoning_html = ""
-                reasoning_clean = entry.reasoning.strip()
-                if reasoning_clean:
-                    char_cnt = len(reasoning_clean)
-                    if entry.reasoning_expanded:
-                        r_preview = html.escape(reasoning_clean).replace("\n", "<br/>")
-                        reasoning_html = (
-                            "<div style='font-size:12px;color:#57606a;background:#f8f9fb;"
-                            "border:1px solid #e1e4e8;border-left:3px solid #8b949e;"
-                            "border-radius:4px;padding:5px 8px;margin-bottom:6px;'>"
-                            f"<a href='qgistutor://toggle-reasoning/{idx}' "
-                            "style='color:#4a5568;font-weight:bold;text-decoration:none;'>"
-                            f"{tr('▾ 思考过程（共 {count} 字 — 点击收起）', count=char_cnt)}</a>"
-                            f"<div style='margin-top:4px;color:#6e7781;line-height:1.45;'>{r_preview}</div>"
-                            "</div>"
-                        )
-                    else:
-                        reasoning_html = (
-                            "<div style='font-size:12px;background:#f6f8fa;"
-                            "border:1px solid #e1e4e8;border-radius:4px;"
-                            "padding:4px 8px;margin-bottom:6px;'>"
-                            f"<a href='qgistutor://toggle-reasoning/{idx}' "
-                            "style='color:#57606a;text-decoration:none;'>"
-                            f"{tr('▸ 思考过程（已收起，共 {count} 字 — 点击展开）', count=char_cnt)}</a>"
-                            "</div>"
-                        )
-
-                if entry.text.strip():
-                    body_html = markdown_to_html(entry.text)
-                else:
-                    stage = html.escape(entry.status_text or tr("正在思考与检索知识库..."))
-                    body_html = (
-                        "<div style='color:#57606a;line-height:1.55;'>"
-                        f"⏳ {stage}<br/>"
-                        "<span style='font-size:12px;color:#8b949e;'>"
-                        f"{html.escape(tr('面对复杂任务时可能等待时间较长，请耐心等待'))}</span>"
-                        "</div>"
-                    )
-
-                blocks.append(
-                    "<div style='background:#ffffff;border:1px solid #e1e4e8;"
-                    "border-radius:8px;padding:8px 10px;margin:6px 12px 10px 0;'>"
-                    "<div style='font-size:12px;font-weight:bold;color:#1a7f37;margin-bottom:4px;'>"
-                    f"{html.escape(tr('QGIS AI 助教'))}</div>"
-                    f"{kb_html}{reasoning_html}"
-                    f"<div>{body_html}</div>"
-                    "</div>"
-                )
+            blocks.append(block_html)
 
         blocks.append("</body></html>")
         self.transcript.setHtml("".join(blocks))
@@ -717,3 +730,115 @@ class ChatTab(QWidget):
             sb.setValue(min(prev_scroll, sb.maximum()))
         elif scroll_bottom or was_at_bottom:
             sb.setValue(sb.maximum())
+
+    def _render_single_entry(self, idx: int, entry: ChatEntry, zh: bool) -> str:
+        """Render a single ChatEntry into an HTML bubble fragment."""
+        if entry.role == "user":
+            img_note = ""
+            if entry.image_names:
+                sep = "、" if zh else ", "
+                names = sep.join(html.escape(n) for n in entry.image_names)
+                img_note = (
+                    "<div style='font-size:12px;color:#0969da;margin-bottom:4px;'>"
+                    f"{tr('🖼️ 已附带图片：{names}', names=names)}</div>"
+                )
+            escaped = html.escape(entry.text).replace("\n", "<br/>")
+            return (
+                "<div style='background:#e8f0fe;border:1px solid #d2e3fc;"
+                "border-radius:8px;padding:8px 10px;margin:8px 0 6px 18px;'>"
+                f"<div style='font-size:12px;font-weight:bold;color:#174ea6;margin-bottom:3px;'>{html.escape(tr('你'))}</div>"
+                f"{img_note}"
+                f"<div style='line-height:1.5;'>{escaped}</div>"
+                "</div>"
+            )
+        if entry.role == "system_notice":
+            escaped = html.escape(entry.text).replace("\n", "<br/>")
+            return (
+                "<div style='background:#ffebe9;border:1px solid #ff8182;"
+                "border-radius:6px;padding:8px 10px;margin:6px 0;color:#82071e;'>"
+                f"{escaped}</div>"
+            )
+
+        # Assistant bubble
+        kb_html = ""
+        if entry.kb_chunks or entry.rewritten_query:
+            meta_lines = []
+            if entry.rewritten_query:
+                if entry.rewritten_query == tr("模型判断无需检索知识库"):
+                    meta_lines.append(
+                        tr("🔍 检索决策：{decision}", decision=html.escape(entry.rewritten_query))
+                    )
+                elif entry.rewritten_query.startswith(tr("自主检索：")):
+                    meta_lines.append(f"🔍 {html.escape(entry.rewritten_query)}")
+                else:
+                    meta_lines.append(
+                        tr("🔍 检索词：{query}", query=html.escape(entry.rewritten_query))
+                    )
+            if entry.kb_chunks:
+                ref_items = []
+                for c in entry.kb_chunks[:5]:
+                    ref_items.append(f"[{c.source_label}] {html.escape(c.section_path)}")
+                more = (
+                    tr(" 等 {count} 条", count=len(entry.kb_chunks))
+                    if len(entry.kb_chunks) > 5
+                    else ""
+                )
+                ref_sep = " ｜ " if zh else " | "
+                meta_lines.append(
+                    tr("📚 参考知识库：{refs}{more}", refs=ref_sep.join(ref_items), more=more)
+                )
+            kb_html = (
+                "<div style='font-size:12px;color:#57606a;background:#f6f8fa;"
+                "border-radius:4px;padding:4px 6px;margin-bottom:6px;line-height:1.45;'>"
+                + "<br/>".join(meta_lines)
+                + "</div>"
+            )
+
+        reasoning_html = ""
+        reasoning_clean = entry.reasoning.strip()
+        if reasoning_clean:
+            char_cnt = len(reasoning_clean)
+            if entry.reasoning_expanded:
+                r_preview = html.escape(reasoning_clean).replace("\n", "<br/>")
+                reasoning_html = (
+                    "<div style='font-size:12px;color:#57606a;background:#f8f9fb;"
+                    "border:1px solid #e1e4e8;border-left:3px solid #8b949e;"
+                    "border-radius:4px;padding:5px 8px;margin-bottom:6px;'>"
+                    f"<a href='qgistutor://toggle-reasoning/{idx}' "
+                    "style='color:#4a5568;font-weight:bold;text-decoration:none;'>"
+                    f"{tr('▾ 思考过程（共 {count} 字 — 点击收起）', count=char_cnt)}</a>"
+                    f"<div style='margin-top:4px;color:#6e7781;line-height:1.45;'>{r_preview}</div>"
+                    "</div>"
+                )
+            else:
+                reasoning_html = (
+                    "<div style='font-size:12px;background:#f6f8fa;"
+                    "border:1px solid #e1e4e8;border-radius:4px;"
+                    "padding:4px 8px;margin-bottom:6px;'>"
+                    f"<a href='qgistutor://toggle-reasoning/{idx}' "
+                    "style='color:#57606a;text-decoration:none;'>"
+                    f"{tr('▸ 思考过程（已收起，共 {count} 字 — 点击展开）', count=char_cnt)}</a>"
+                    "</div>"
+                )
+
+        if entry.text.strip():
+            body_html = markdown_to_html(entry.text)
+        else:
+            stage = html.escape(entry.status_text or tr("正在思考与检索知识库..."))
+            body_html = (
+                "<div style='color:#57606a;line-height:1.55;'>"
+                f"⏳ {stage}<br/>"
+                "<span style='font-size:12px;color:#8b949e;'>"
+                f"{html.escape(tr('面对复杂任务时可能等待时间较长，请耐心等待'))}</span>"
+                "</div>"
+            )
+
+        return (
+            "<div style='background:#ffffff;border:1px solid #e1e4e8;"
+            "border-radius:8px;padding:8px 10px;margin:6px 12px 10px 0;'>"
+            "<div style='font-size:12px;font-weight:bold;color:#1a7f37;margin-bottom:4px;'>"
+            f"{html.escape(tr('QGIS AI 助教'))}</div>"
+            f"{kb_html}{reasoning_html}"
+            f"<div>{body_html}</div>"
+            "</div>"
+        )

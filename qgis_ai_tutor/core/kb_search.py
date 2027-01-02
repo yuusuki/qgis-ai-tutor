@@ -80,12 +80,16 @@ class KnowledgeBaseSearcher:
     def is_available(self) -> bool:
         return self.db_path.is_file() and self.db_path.stat().st_size > 0
 
+    def _ro_uri(self) -> str:
+        """Build an RFC-8089 file URI so Windows paths containing '#' or '?' work reliably."""
+        return f"{self.db_path.resolve().as_uri()}?mode=ro"
+
     def get_stats(self) -> Dict[str, str]:
         """Return metadata stats stored in the SQLite database."""
         if not self.is_available():
             return {"status": "missing"}
         try:
-            conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+            conn = sqlite3.connect(self._ro_uri(), uri=True)
             try:
                 cur = conn.cursor()
                 rows = cur.execute("SELECT key, value FROM metadata;").fetchall()
@@ -123,7 +127,7 @@ class KnowledgeBaseSearcher:
         demote_expr = not _has_expression_intent(query)
 
         try:
-            conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+            conn = sqlite3.connect(self._ro_uri(), uri=True)
             try:
                 # Over-fetch candidates so post-demotion re-ranking has plenty of good hits
                 train_hits = self._search_source(
@@ -161,10 +165,8 @@ class KnowledgeBaseSearcher:
             extra_train = train_valid[train_quota : train_quota + remaining]
             selected_train.extend(extra_train)
 
-        # Order results by mode priority
-        if mode == "teaching":
-            results = selected_train + selected_user
-        elif mode == "qa":
+        # Order results by mode priority ('qa' vs 'cartography')
+        if mode == "qa":
             results = selected_user + selected_train
         else:
             merged: List[KBChunk] = []

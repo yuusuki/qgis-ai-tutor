@@ -79,6 +79,9 @@ def _with_info(widget: QWidget, tooltip_html: str, stretch_widget: bool = True) 
     return box
 
 
+_ORPHAN_TEST_WORKERS: set = set()
+
+
 class _ConnectionTestWorker(QThread):
     """后台测试连接线程：防止点击“测试连接”等待网络响应时把设置窗口卡死。"""
 
@@ -201,6 +204,7 @@ class SettingsDialog(QDialog):
         self.test_btn = QPushButton(tr("测试连接"))
         self.test_btn.clicked.connect(self._on_test_clicked)
         self.test_status_label = QLabel("")
+        self.test_status_label.setTextFormat(Qt.PlainText)
         self.test_status_label.setWordWrap(True)
         test_row.addWidget(self.test_btn)
         test_row.addWidget(self.test_status_label, 1)
@@ -350,7 +354,48 @@ class SettingsDialog(QDialog):
 
         self._test_worker = _ConnectionTestWorker(s, self)
         self._test_worker.done.connect(self._on_test_done)
+        self._test_worker.finished.connect(self._on_test_worker_finished)
         self._test_worker.start()
+
+    def _on_test_worker_finished(self) -> None:
+        worker = self.sender()
+        if worker is self._test_worker:
+            self._test_worker = None
+        if worker is not None:
+            worker.deleteLater()
+
+    def _detach_test_worker(self) -> None:
+        """弹窗关闭时若连接测试仍在等待网络返回，安全剥离线程防止 Qt 销毁运行中 QThread 闪退。"""
+        worker = self._test_worker
+        if worker is None:
+            return
+        self._test_worker = None
+        if worker.isRunning():
+            for sig in (worker.done, worker.finished):
+                try:
+                    sig.disconnect()
+                except (TypeError, RuntimeError):
+                    continue
+            worker.setParent(None)
+            _ORPHAN_TEST_WORKERS.add(worker)
+
+            def _cleanup(w=worker) -> None:
+                _ORPHAN_TEST_WORKERS.discard(w)
+                w.deleteLater()
+
+            worker.finished.connect(_cleanup)
+            if not worker.isRunning():
+                _cleanup()
+        else:
+            worker.deleteLater()
+
+    def closeEvent(self, event) -> None:
+        self._detach_test_worker()
+        super().closeEvent(event)
+
+    def reject(self) -> None:
+        self._detach_test_worker()
+        super().reject()
 
     def _on_test_done(self, ok: bool, msg: str) -> None:
         self.test_btn.setEnabled(True)
@@ -361,6 +406,7 @@ class SettingsDialog(QDialog):
             self.test_status_label.setStyleSheet("color:#cf222e;")
 
     def _on_save(self) -> None:
+        self._detach_test_worker()
         new_settings = self._collect_current_settings()
         save_settings(new_settings)
         self._settings = new_settings

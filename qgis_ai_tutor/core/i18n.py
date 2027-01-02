@@ -348,6 +348,15 @@ ZH_TO_EN: Dict[str, str] = {
     "面对复杂任务时可能等待时间较长，请耐心等待": (
         "Complex tasks may take a bit longer—please be patient."
     ),
+    "API 地址格式无效（必须以 http:// 或 https:// 开头）：{url}": (
+        "Invalid API URL (must start with http:// or https://): {url}"
+    ),
+    "API Key 包含非法中文或全角字符，请检查后重新粘贴纯英文/数字密钥。": (
+        "API Key contains non-ASCII characters (e.g. Chinese or full-width spaces). Please paste a valid ASCII key."
+    ),
+    "图片文件过大（超过 20 MB），请先压缩或截屏后再上传。": (
+        "Image file is too large (> 20 MB). Please compress or take a screenshot instead."
+    ),
 }
 
 

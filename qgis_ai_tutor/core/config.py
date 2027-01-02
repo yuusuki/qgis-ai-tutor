@@ -183,6 +183,13 @@ def _to_bool(val, default: bool) -> bool:
     return bool(val)
 
 
+def _to_int(val, default: int) -> int:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def load_settings() -> PluginSettings:
     """从本机 QGIS 配置（QSettings）中读取用户上次保存的设置；首次使用时返回默认值。"""
     if QSettings is None:
@@ -197,9 +204,9 @@ def load_settings() -> PluginSettings:
             model=str(qs.value("model", "deepseek-chat")),
             use_kb=_to_bool(qs.value("use_kb", True), True),
             enable_query_rewrite=_to_bool(qs.value("enable_query_rewrite", True), True),
-            kb_top_k=int(qs.value("kb_top_k", 4)),
+            kb_top_k=max(1, min(10, _to_int(qs.value("kb_top_k", 4), 4))),
             include_qgis_context=_to_bool(qs.value("include_qgis_context", True), True),
-            timeout_sec=max(180, int(qs.value("timeout_sec", 240))),
+            timeout_sec=max(180, _to_int(qs.value("timeout_sec", 240), 240)),
         )
     finally:
         qs.endGroup()

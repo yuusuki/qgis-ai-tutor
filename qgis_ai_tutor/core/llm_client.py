@@ -10,13 +10,12 @@
 
 import base64           # Python 标准库：把图片二进制字节编码成 Base64 字符串，方便通过 JSON 发给多模态模型
 import json             # Python 标准库：把 Python 字典转成 JSON 文本发送，或把接口返回的 JSON 解析回字典
-import mimetypes        # Python 标准库：根据文件后缀猜测图片格式（如 image/png、image/jpeg）
-import re               # Python 标准库：正则表达式，用来清洗模型返回的路由标识（如 NONE）
+import re               # Python 标准库：正则表达式，用来清洗模型返回的路由标识（如 NONE）和脱敏密钥
+import socket           # Python 标准库：识别底层 socket.timeout 超时异常
 import ssl              # Python 标准库：HTTPS 加密连接证书上下文
 import urllib.error     # Python 标准库：捕获网络断连或 HTTP 400/401/500 等报错
 import urllib.parse     # Python 标准库：解析和校验 URL 协议，仅放行 http/https
 import urllib.request   # Python 标准库：直接发送 HTTP/HTTPS 网络请求（替代第三方 requests/openai 库）
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 # QThread 用于把耗时的网络请求放到后台线程；pyqtSignal 用于把后台收到的文字实时安全地传回界面刷新
@@ -118,26 +117,72 @@ def build_chat_endpoint(base_url: str) -> str:
     return f"{url}/chat/completions"
 
 
+_RE_SECRET_KEY = re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}\b")
+
+
+def _mask_secrets(text: str) -> str:
+    """对服务端报错回显中可能泄露的 sk-... 密钥进行脱敏掩码。"""
+    if not text:
+        return text
+    return _RE_SECRET_KEY.sub(lambda m: m.group(0)[:6] + "***" + m.group(0)[-3:], text)
+
+
+def _validate_http_url(url: str) -> str:
+    """严格校验请求地址，仅允许 http/https 协议，防止意外打开 file:// 或 ftp://。"""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            tr("API 地址格式无效（必须以 http:// 或 https:// 开头）：{url}", url=url)
+        )
+    return url
+
+
+class _SafeHttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """限制 301/302/307/308 重定向同样只能跳转到 http/https，防止重定向绕过协议检查。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_http_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_http_url(req: urllib.request.Request, timeout_sec: int):
+    """通过带协议重定向校验与默认 TLS 证书验证的 opener 发起 HTTP/HTTPS 请求。"""
+    _validate_http_url(req.full_url)
+    ctx = ssl.create_default_context()
+    opener = urllib.request.build_opener(
+        _SafeHttpRedirectHandler(),
+        urllib.request.HTTPSHandler(context=ctx),
+    )
+    return opener.open(req, timeout=timeout_sec)
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    """统一识别 TimeoutError、socket.timeout、ssl 读超时以及被 URLError 包装的连接超时。"""
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, urllib.error.URLError) and isinstance(
+        exc.reason, (TimeoutError, socket.timeout)
+    ):
+        return True
+    return "timed out" in str(exc).lower()
+
+
 def _build_headers(settings: PluginSettings, accept: str = "application/json") -> Dict[str, str]:
     headers = {
         "Content-Type": "application/json",
         "Accept": accept,
         "User-Agent": "QGIS-AI-Tutor/1.0",
     }
-    if settings.api_key.strip():
-        headers["Authorization"] = f"Bearer {settings.api_key.strip()}"
+    api_key = settings.api_key.strip()
+    if api_key:
+        try:
+            api_key.encode("latin-1")
+        except UnicodeEncodeError:
+            raise ValueError(
+                tr("API Key 包含非法中文或全角字符，请检查后重新粘贴纯英文/数字密钥。")
+            )
+        headers["Authorization"] = f"Bearer {api_key}"
     return headers
-
-
-def encode_image_to_data_url(image_path: str) -> str:
-    """Read a local image file and encode it as a data:image/...;base64,... URL."""
-    path = Path(image_path)
-    mime_type, _ = mimetypes.guess_type(str(path))
-    if not mime_type or not mime_type.startswith("image/"):
-        mime_type = "image/png"
-    raw = path.read_bytes()
-    b64 = base64.b64encode(raw).decode("ascii")
-    return f"data:{mime_type};base64,{b64}"
 
 
 def encode_bytes_to_data_url(image_bytes: bytes, mime_type: str = "image/png") -> str:
@@ -164,31 +209,23 @@ def build_user_message(text: str, image_data_urls: Optional[List[str]] = None) -
     return {"role": "user", "content": content_parts}
 
 
-def _validate_http_url(url: str) -> str:
-    """严格校验请求地址，仅允许 http/https 协议，防止意外打开 file:// 等本地协议。"""
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        raise ValueError(f"Unsupported or invalid API URL scheme: {parsed.scheme!r}")
-    return url
-
-
 def _extract_http_error_detail(err: urllib.error.HTTPError) -> str:
     try:
         body = err.read().decode("utf-8", errors="replace").strip()
     except OSError:
-        return str(err)
+        return _mask_secrets(str(err))
     if not body:
-        return str(err)
+        return _mask_secrets(str(err))
     try:
         parsed = json.loads(body)
     except (json.JSONDecodeError, ValueError, TypeError):
-        return body[:400]
+        return _mask_secrets(body[:400])
     if isinstance(parsed, dict) and "error" in parsed:
         e = parsed["error"]
         if isinstance(e, dict):
-            return e.get("message") or body[:400]
-        return str(e)
-    return body[:400]
+            return _mask_secrets(str(e.get("message") or body[:400]))
+        return _mask_secrets(str(e))
+    return _mask_secrets(body[:400])
 
 
 def _post_json(
@@ -204,8 +241,7 @@ def _post_json(
         headers=headers,
         method="POST",
     )
-    ctx = ssl.create_default_context()
-    with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:  # nosec B310
+    with _open_http_url(req, timeout_sec=timeout_sec) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw)
 
@@ -317,6 +353,7 @@ class LLMStreamWorker(QThread):
 
     status_changed = pyqtSignal(str)      # Live progress/waiting stage message
     kb_ready = pyqtSignal(list, str)      # (List[KBChunk], status_or_query_note)
+    stream_reset = pyqtSignal()           # Emitted when Route B falls back to Route A so partial text is cleared
     chunk_received = pyqtSignal(str)      # Regular assistant text token
     reasoning_received = pyqtSignal(str)  # Optional reasoning token (e.g. DeepSeek-R1)
     finished_ok = pyqtSignal(str)         # Final full assistant text
@@ -344,9 +381,16 @@ class LLMStreamWorker(QThread):
         self.searcher = searcher
         self.mode = mode
         self._stop_requested = False
+        self._active_resp = None
 
     def request_stop(self) -> None:
         self._stop_requested = True
+        resp = self._active_resp
+        if resp is not None:
+            try:
+                resp.close()
+            except OSError:
+                return
 
     def _assemble_messages(self, kb_chunks: Optional[List[KBChunk]] = None) -> List[Dict[str, Any]]:
         """按 OpenAI 协议拼装完整 messages 列表：[system(主提示词+工程上下文+知识库), 全部历史对话, 本轮提问]。"""
@@ -461,86 +505,87 @@ class LLMStreamWorker(QThread):
             headers=headers,
             method="POST",
         )
-        ctx = ssl.create_default_context()
 
         text_parts: List[str] = []
         reasoning_parts: List[str] = []
         tool_calls_by_idx: Dict[int, Dict[str, Any]] = {}
 
-        with urllib.request.urlopen(
-            req, timeout=self.settings.timeout_sec, context=ctx
-        ) as resp:  # nosec B310
-            content_type = (resp.headers.get("Content-Type") or "").lower()
+        with _open_http_url(req, timeout_sec=self.settings.timeout_sec) as resp:
+            self._active_resp = resp
+            try:
+                content_type = (resp.headers.get("Content-Type") or "").lower()
 
-            # Fallback if server ignored stream=True and returned plain JSON
-            if "application/json" in content_type and "event-stream" not in content_type:
-                raw = resp.read().decode("utf-8", errors="replace")
-                data = json.loads(raw)
-                choices = data.get("choices") or []
-                if choices:
-                    msg = choices[0].get("message") or {}
-                    reasoning = msg.get("reasoning_content") or ""
+                # Fallback if server ignored stream=True and returned plain JSON
+                if "application/json" in content_type and "event-stream" not in content_type:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    data = json.loads(raw)
+                    choices = data.get("choices") or []
+                    if choices:
+                        msg = choices[0].get("message") or {}
+                        reasoning = msg.get("reasoning_content") or ""
+                        if reasoning:
+                            reasoning_parts.append(reasoning)
+                            self.reasoning_received.emit(reasoning)
+                        text = msg.get("content") or ""
+                        if text:
+                            text_parts.append(text)
+                            self.chunk_received.emit(text)
+                        tc_list = msg.get("tool_calls") or []
+                        return "".join(text_parts), "".join(reasoning_parts), tc_list
+                    return "", "", []
+
+                for raw_line in resp:
+                    if self._stop_requested:
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk_obj = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+
+                    choices = chunk_obj.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+
+                    reasoning = delta.get("reasoning_content")
                     if reasoning:
                         reasoning_parts.append(reasoning)
                         self.reasoning_received.emit(reasoning)
-                    text = msg.get("content") or ""
-                    if text:
-                        text_parts.append(text)
-                        self.chunk_received.emit(text)
-                    tc_list = msg.get("tool_calls") or []
-                    return "".join(text_parts), "".join(reasoning_parts), tc_list
-                return "", "", []
 
-            for raw_line in resp:
-                if self._stop_requested:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line or line.startswith(":"):
-                    continue
-                if not line.startswith("data:"):
-                    continue
-                data_str = line[5:].strip()
-                if data_str == "[DONE]":
-                    break
-                try:
-                    chunk_obj = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
+                    content = delta.get("content")
+                    if content:
+                        text_parts.append(content)
+                        self.chunk_received.emit(content)
 
-                choices = chunk_obj.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
-
-                reasoning = delta.get("reasoning_content")
-                if reasoning:
-                    reasoning_parts.append(reasoning)
-                    self.reasoning_received.emit(reasoning)
-
-                content = delta.get("content")
-                if content:
-                    text_parts.append(content)
-                    self.chunk_received.emit(content)
-
-                for tc_delta in delta.get("tool_calls") or []:
-                    idx = int(tc_delta.get("index", 0))
-                    entry = tool_calls_by_idx.setdefault(
-                        idx,
-                        {
-                            "id": "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        },
-                    )
-                    if tc_delta.get("id"):
-                        entry["id"] = str(tc_delta["id"])
-                    if tc_delta.get("type"):
-                        entry["type"] = str(tc_delta["type"])
-                    fn_delta = tc_delta.get("function") or {}
-                    if fn_delta.get("name"):
-                        entry["function"]["name"] += str(fn_delta["name"])
-                    if fn_delta.get("arguments"):
-                        entry["function"]["arguments"] += str(fn_delta["arguments"])
+                    for tc_delta in delta.get("tool_calls") or []:
+                        idx = int(tc_delta.get("index", 0))
+                        entry = tool_calls_by_idx.setdefault(
+                            idx,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        if tc_delta.get("id"):
+                            entry["id"] = str(tc_delta["id"])
+                        if tc_delta.get("type"):
+                            entry["type"] = str(tc_delta["type"])
+                        fn_delta = tc_delta.get("function") or {}
+                        if fn_delta.get("name"):
+                            entry["function"]["name"] += str(fn_delta["name"])
+                        if fn_delta.get("arguments"):
+                            entry["function"]["arguments"] += str(fn_delta["arguments"])
+            finally:
+                self._active_resp = None
 
         ordered_tool_calls = [
             tool_calls_by_idx[idx] for idx in sorted(tool_calls_by_idx.keys())
@@ -584,31 +629,39 @@ class LLMStreamWorker(QThread):
                 content, _reasoning, tool_calls = self._stream_single_turn(
                     endpoint, messages, tools=[search_kb_tool]
                 )
+            except ValueError as err:
+                self.error_occurred.emit(str(err))
+                return True
             except urllib.error.HTTPError as err:
                 detail = _extract_http_error_detail(err)
                 # If provider/model does not support Function Calling, fall back cleanly to Route A
                 if err.code in (400, 404, 422, 501) and round_idx == 0:
+                    self.stream_reset.emit()
                     self.status_changed.emit(tr("当前模型不支持工具调用，已自动切换至标准检索模式..."))
                     return False
                 self._emit_http_error(err.code, detail)
                 return True
-            except urllib.error.URLError as err:
-                self.error_occurred.emit(
-                    tr("网络连接失败，请检查网络或代理设置：{reason}", reason=err.reason)
-                )
-                return True
-            except TimeoutError:
-                self.error_occurred.emit(
-                    tr(
-                        "模型响应超时（已等待 {timeout} 秒），请重试或切换更快的模型。",
-                        timeout=self.settings.timeout_sec,
-                    )
-                )
-                return True
             except Exception as exc:
+                if self._stop_requested:
+                    self.finished_ok.emit("")
+                    return True
+                if _is_timeout_exception(exc):
+                    self.error_occurred.emit(
+                        tr(
+                            "模型响应超时（已等待 {timeout} 秒），请重试或切换更快的模型。",
+                            timeout=self.settings.timeout_sec,
+                        )
+                    )
+                    return True
+                if isinstance(exc, urllib.error.URLError):
+                    self.error_occurred.emit(
+                        tr("网络连接失败，请检查网络或代理设置：{reason}", reason=exc.reason)
+                    )
+                    return True
                 if round_idx == 0:
+                    self.stream_reset.emit()
                     return False
-                self.error_occurred.emit(tr("发生未预期错误：{exc}", exc=exc))
+                self.error_occurred.emit(tr("发生未预期错误：{exc}", exc=_mask_secrets(str(exc))))
                 return True
 
             if self._stop_requested:
@@ -621,6 +674,10 @@ class LLMStreamWorker(QThread):
                     self.kb_ready.emit([], tr("模型判断无需检索知识库"))
                 self.finished_ok.emit(content)
                 return True
+
+            # Ensure paragraph separation if transitional text preceded tool_calls
+            if content and not content.endswith("\n\n"):
+                self.chunk_received.emit("\n\n" if not content.endswith("\n") else "\n")
 
             # Append assistant message with tool_calls
             messages.append(
@@ -691,21 +748,27 @@ class LLMStreamWorker(QThread):
                 endpoint, messages, tools=None
             )
             self.finished_ok.emit(full_text)
+        except ValueError as err:
+            self.error_occurred.emit(str(err))
         except urllib.error.HTTPError as err:
             self._emit_http_error(err.code, _extract_http_error_detail(err))
-        except urllib.error.URLError as err:
-            self.error_occurred.emit(
-                tr("网络连接失败，请检查网络或代理设置：{reason}", reason=err.reason)
-            )
-        except TimeoutError:
-            self.error_occurred.emit(
-                tr(
-                    "模型响应超时（已等待 {timeout} 秒），请重试或切换更快的模型。",
-                    timeout=self.settings.timeout_sec,
-                )
-            )
         except Exception as exc:
-            self.error_occurred.emit(tr("发生未预期错误：{exc}", exc=exc))
+            if self._stop_requested:
+                self.finished_ok.emit("")
+                return
+            if _is_timeout_exception(exc):
+                self.error_occurred.emit(
+                    tr(
+                        "模型响应超时（已等待 {timeout} 秒），请重试或切换更快的模型。",
+                        timeout=self.settings.timeout_sec,
+                    )
+                )
+            elif isinstance(exc, urllib.error.URLError):
+                self.error_occurred.emit(
+                    tr("网络连接失败，请检查网络或代理设置：{reason}", reason=exc.reason)
+                )
+            else:
+                self.error_occurred.emit(tr("发生未预期错误：{exc}", exc=_mask_secrets(str(exc))))
 
     def _emit_http_error(self, code: int, detail: str) -> None:
         if code == 401:
